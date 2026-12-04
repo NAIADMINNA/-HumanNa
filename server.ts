@@ -225,7 +225,7 @@ async function startServer() {
       appType: 'spa',
     });
 
-    app.get('/@vite/client', (_req, res) => {
+    app.get(/\/@vite\/client$/, (_req, res) => {
       res.type('application/javascript').send(NOOP_VITE_CLIENT_JS);
     });
 
@@ -233,7 +233,8 @@ async function startServer() {
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
-    app.get(/^\/(assets|api)\//, (_req, res) => {
+    app.use('/Human', express.static(distPath));
+    app.get(/^(?:\/Human)?\/(assets|api)\//, (_req, res) => {
       res.status(404).end();
     });
     app.get('*', (_req, res) => {

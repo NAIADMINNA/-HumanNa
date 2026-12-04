@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
   Clock,
   FileSpreadsheet,
@@ -19,6 +19,7 @@ interface SetupAndRulesPanelProps {
   pdfFileName: string;
   summary?: AttendanceSummary | null;
   isLoading: boolean;
+  driveSection?: ReactNode;
 }
 
 export function SetupAndRulesPanel({
@@ -31,11 +32,14 @@ export function SetupAndRulesPanel({
   pdfFileName,
   summary,
   isLoading,
+  driveSection,
 }: SetupAndRulesPanelProps) {
   const [draggingTarget, setDraggingTarget] = useState<'excel' | 'pdf' | null>(null);
 
   return (
     <div className="space-y-6">
+      {driveSection}
+
       {/* File Upload Section with Real Drag-and-Drop */}
       <section className="clay-card p-6">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-sky-100">

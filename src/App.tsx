@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
   CheckCircle2,
-  Download,
   FileDown,
   FolderUp,
   Menu,
+  Table2,
   Upload,
 } from 'lucide-react';
 import type {
@@ -23,16 +23,43 @@ import {
   exportAttendanceToCsv,
   exportAttendanceToExcel,
 } from './utils/exporter';
+import type { User } from 'firebase/auth';
 import {
   buildDailySnapshot,
   deleteDailySnapshot,
   loadDailyArchive,
   normalizeDateKey,
   reevaluateDailySnapshot,
+  saveDailyArchive,
   saveMasterRosterToStorage,
   upsertDailySnapshot,
   type DailyAuditSnapshot,
 } from './utils/dailyArchive';
+import {
+  clearAccessToken,
+  googleSignIn,
+  initAuth,
+  logout,
+} from './utils/googleAuth';
+import {
+  DEFAULT_DRIVE_FOLDER_ID,
+  DEFAULT_SHEET_TITLE,
+  DRIVE_APP_FOLDER_NAME,
+  DriveAuthExpiredError,
+  deleteDriveFile,
+  downloadDriveArchive,
+  downloadDriveFileBuffer,
+  ensureAppFolder,
+  listDriveAppFiles,
+  uploadFileToDrive,
+  type DriveFileRole,
+  type SavedDriveFile,
+} from './utils/googleDriveStorage';
+import {
+  buildGoogleSheetUrl,
+  loadAttendanceFromGoogleSheet,
+  syncAttendanceToGoogleSheet,
+} from './utils/googleSheetsStorage';
 import { Sidebar, type AppView } from './components/Sidebar';
 import { SummaryStrip, type StatusFilter } from './components/SummaryStrip';
 import { DailyBriefingCard } from './components/DailyBriefingCard';
@@ -42,9 +69,64 @@ import { PdfNamesPanel } from './components/PdfNamesPanel';
 import { AnomaliesPanel } from './components/AnomaliesPanel';
 import { SetupAndRulesPanel } from './components/SetupAndRulesPanel';
 import { SystemBlueprintPanel } from './components/SystemBlueprintPanel';
+import { DriveConfirmModal } from './components/DriveConfirmModal';
+import { GoogleDriveSyncCard } from './components/GoogleDriveSyncCard';
 
-const SAMPLE_EXCEL_URL = '/assets/aistudio/______00_120a7d02.csv';
-const SAMPLE_PDF_URL = '/assets/aistudio/013_30.11.2569_5afd1878.pdf';
+const SAMPLE_EXCEL_URL = `${import.meta.env.BASE_URL}assets/aistudio/______00_120a7d02.csv`;
+const SAMPLE_PDF_URL = `${import.meta.env.BASE_URL}assets/aistudio/013_30.11.2569_5afd1878.pdf`;
+
+interface PendingDriveUploadItem {
+  fileName: string;
+  mimeType: string;
+  data: ArrayBuffer | string;
+  role: DriveFileRole;
+  label: string;
+}
+
+interface PendingSheetSyncSpec {
+  roster: ExcelEmployee[];
+  snapshots: DailyAuditSnapshot[];
+  includeDailyTabsForDateKeys?: string[];
+  summaryLabel: string;
+}
+
+interface ConfirmModalConfig {
+  title: string;
+  description: string;
+  details: string[];
+  confirmLabel: string;
+  variant: 'primary' | 'danger';
+  onConfirm: () => Promise<void>;
+}
+
+function inferExcelMimeType(fileName: string, providedType?: string): string {
+  if (providedType) return providedType;
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.csv')) return 'text/csv';
+  if (lower.endsWith('.xls')) return 'application/vnd.ms-excel';
+  return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+}
+
+function mergeDailySnapshots(
+  local: DailyAuditSnapshot[],
+  remote: DailyAuditSnapshot[]
+): DailyAuditSnapshot[] {
+  const byDate = new Map<string, DailyAuditSnapshot>();
+  for (const snap of local) {
+    byDate.set(snap.dateKey, snap);
+  }
+  for (const snap of remote) {
+    const existing = byDate.get(snap.dateKey);
+    if (!existing || (snap.savedAt || '') >= (existing.savedAt || '')) {
+      byDate.set(snap.dateKey, snap);
+    }
+  }
+  const merged = Array.from(byDate.values()).sort((a, b) =>
+    a.dateKey.localeCompare(b.dateKey)
+  );
+  saveDailyArchive(merged);
+  return merged;
+}
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -64,6 +146,8 @@ export default function App() {
   const quickMultiPdfRef = useRef<HTMLInputElement>(null);
 
   const [excelEmployees, setExcelEmployees] = useState<ExcelEmployee[]>([]);
+  const [excelBuffer, setExcelBuffer] = useState<ArrayBuffer | null>(null);
+  const [excelMimeType, setExcelMimeType] = useState<string>('text/csv');
   const [pdfResult, setPdfResult] = useState<PdfParseResult | null>(null);
   const [pdfBuffer, setPdfBuffer] = useState<ArrayBuffer | null>(null);
   const [pdfExtractionMode, setPdfExtractionMode] = useState<'decoder' | 'gemini'>('decoder');
@@ -84,9 +168,48 @@ export default function App() {
     loadDailyArchive()
   );
 
+  // Google Drive Auth & Sync State (OAuth access token kept strictly in memory)
+  const [driveUser, setDriveUser] = useState<User | null>(null);
+  const [driveAccessToken, setDriveAccessToken] = useState<string | null>(null);
+  const [isSigningInDrive, setIsSigningInDrive] = useState(false);
+  const [isDriveBusy, setIsDriveBusy] = useState(false);
+  const [targetDriveFolderId, setTargetDriveFolderId] = useState<string>(() => {
+    try {
+      return (
+        window.localStorage.getItem('hr_attendance_drive_folder_id_v1') ||
+        DEFAULT_DRIVE_FOLDER_ID
+      );
+    } catch {
+      return DEFAULT_DRIVE_FOLDER_ID;
+    }
+  });
+  const [driveFolderName, setDriveFolderName] = useState<string | null>(null);
+  const [driveFiles, setDriveFiles] = useState<SavedDriveFile[]>([]);
+  const [autoPromptAfterUpload, setAutoPromptAfterUpload] = useState(true);
+  const [confirmModal, setConfirmModal] = useState<ConfirmModalConfig | null>(null);
+
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const activeDriveSheet = useMemo(
+    () =>
+      driveFiles.find(
+        (f) => f.role === 'google_sheet' && f.name === DEFAULT_SHEET_TITLE
+      ) ??
+      driveFiles.find((f) => f.role === 'google_sheet') ??
+      null,
+    [driveFiles]
+  );
+
+  const activeSheetUrl = useMemo(
+    () =>
+      activeDriveSheet
+        ? activeDriveSheet.webViewLink ||
+          buildGoogleSheetUrl(activeDriveSheet.id)
+        : null,
+    [activeDriveSheet]
+  );
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -120,6 +243,8 @@ export default function App() {
       const firstDate = parsedPdf.availableDates[0] ?? '';
 
       setExcelEmployees(parsedExcel);
+      setExcelBuffer(excelBuf);
+      setExcelMimeType('text/csv');
       setPdfResult(parsedPdf);
       setPdfBuffer(pdfBuf);
       setPdfExtractionMode('decoder');
@@ -168,18 +293,660 @@ export default function App() {
     void loadSampleFiles();
   }, [loadSampleFiles]);
 
+  // Listen to Firebase Auth state (token remains in-memory only)
+  useEffect(() => {
+    return initAuth(
+      (user, token) => {
+        setDriveUser(user);
+        setDriveAccessToken(token);
+      },
+      (user) => {
+        setDriveUser(user);
+        setDriveAccessToken(null);
+      }
+    );
+  }, []);
+
+  const handleDriveError = useCallback((err: unknown, fallback: string) => {
+    if (err instanceof DriveAuthExpiredError) {
+      clearAccessToken();
+      setDriveAccessToken(null);
+      setErrorMessage(err.message);
+      return;
+    }
+    setErrorMessage(err instanceof Error ? err.message : fallback);
+  }, []);
+
+  const openSaveConfirmation = useCallback(
+    (params: {
+      driveItems: PendingDriveUploadItem[];
+      sheetSync?: PendingSheetSyncSpec;
+      title: string;
+      description: string;
+    }) => {
+      const { driveItems, sheetSync, title, description } = params;
+      if (!driveAccessToken) {
+        setErrorMessage('กรุณาเชื่อมต่อ Google Drive ก่อนบันทึกข้อมูล');
+        return;
+      }
+      if (driveItems.length === 0 && !sheetSync) {
+        showToast('ยังไม่มีข้อมูลที่พร้อมบันทึกลง Google Drive / Google Sheets');
+        return;
+      }
+
+      const details: string[] = driveItems.map((item) => {
+        const existing = driveFiles.find(
+          (f) => f.role === item.role && f.name === item.fileName
+        );
+        return existing
+          ? `เก็บไฟล์ลง Drive (เขียนทับไฟล์เดิม): ${item.fileName} (${item.label})`
+          : `เก็บไฟล์ลง Drive (สร้างไฟล์ใหม่): ${item.fileName} (${item.label})`;
+      });
+
+      if (sheetSync) {
+        details.push(
+          activeDriveSheet
+            ? `อัปเดตข้อมูลลง Google Sheets: ${activeDriveSheet.name} (${sheetSync.summaryLabel})`
+            : `สร้าง Google Sheets แทน Excel: ${DEFAULT_SHEET_TITLE} (${sheetSync.summaryLabel})`
+        );
+      }
+
+      const activeFolderLabel = driveFolderName || DRIVE_APP_FOLDER_NAME;
+
+      setConfirmModal({
+        title,
+        description,
+        details,
+        confirmLabel: sheetSync
+          ? 'ยืนยันเก็บไฟล์และบันทึกลง Google Sheets'
+          : 'ยืนยันบันทึกลง Google Drive',
+        variant: 'primary',
+        onConfirm: async () => {
+          setIsDriveBusy(true);
+          setErrorMessage(null);
+          try {
+            const folderId = await ensureAppFolder(
+              driveAccessToken,
+              targetDriveFolderId
+            );
+            const currentList = await listDriveAppFiles(
+              driveAccessToken,
+              folderId
+            );
+            setDriveFolderName(currentList.folder.name);
+            const latestExisting = currentList.files;
+
+            // 1. Store uploaded raw file(s) in the designated Google Drive folder
+            for (const item of driveItems) {
+              const existing = latestExisting.find(
+                (f) => f.role === item.role && f.name === item.fileName
+              );
+              await uploadFileToDrive({
+                accessToken: driveAccessToken,
+                folderId,
+                fileName: item.fileName,
+                mimeType: item.mimeType,
+                data: item.data,
+                role: item.role,
+                existingFileId: existing?.id,
+              });
+            }
+
+            // 2. Store structured roster & attendance records into Google Sheets (instead of Excel)
+            let sheetTitleSaved = '';
+            if (sheetSync) {
+              const existingSheet =
+                latestExisting.find(
+                  (f) =>
+                    f.role === 'google_sheet' && f.name === DEFAULT_SHEET_TITLE
+                ) ?? latestExisting.find((f) => f.role === 'google_sheet');
+
+              const syncRes = await syncAttendanceToGoogleSheet({
+                accessToken: driveAccessToken,
+                folderId,
+                existingSpreadsheetId: existingSheet?.id,
+                spreadsheetTitle: existingSheet?.name || DEFAULT_SHEET_TITLE,
+                roster: sheetSync.roster,
+                snapshots: sheetSync.snapshots,
+                includeDailyTabsForDateKeys:
+                  sheetSync.includeDailyTabsForDateKeys,
+              });
+              sheetTitleSaved = syncRes.spreadsheetTitle;
+            }
+
+            const refreshed = await listDriveAppFiles(
+              driveAccessToken,
+              folderId
+            );
+            setDriveFolderName(refreshed.folder.name);
+            setDriveFiles(refreshed.files);
+            setConfirmModal(null);
+
+            const folderLabel = refreshed.folder.name || activeFolderLabel;
+            if (sheetTitleSaved && driveItems.length > 0) {
+              showToast(
+                `เก็บไฟล์ ${driveItems.length} รายการลง Drive "${folderLabel}" และบันทึกข้อมูลลง Google Sheets "${sheetTitleSaved}" สำเร็จแล้ว`
+              );
+            } else if (sheetTitleSaved) {
+              showToast(
+                `บันทึกข้อมูลลง Google Sheets "${sheetTitleSaved}" ในโฟลเดอร์ "${folderLabel}" สำเร็จแล้ว`
+              );
+            } else {
+              showToast(
+                `เก็บไฟล์ ${driveItems.length} รายการลง Google Drive โฟลเดอร์ "${folderLabel}" สำเร็จแล้ว`
+              );
+            }
+          } catch (err) {
+            setConfirmModal(null);
+            handleDriveError(
+              err,
+              'ไม่สามารถบันทึกไฟล์ลง Google Drive / Google Sheets ได้'
+            );
+          } finally {
+            setIsDriveBusy(false);
+          }
+        },
+      });
+    },
+    [
+      activeDriveSheet,
+      driveAccessToken,
+      driveFiles,
+      driveFolderName,
+      handleDriveError,
+      showToast,
+      targetDriveFolderId,
+    ]
+  );
+
+  const loadLatestFromDrive = useCallback(
+    async (
+      token: string,
+      files: SavedDriveFile[],
+      options: { silentIfEmpty?: boolean } = {}
+    ) => {
+      const latestSheet =
+        files.find(
+          (f) => f.role === 'google_sheet' && f.name === DEFAULT_SHEET_TITLE
+        ) ?? files.find((f) => f.role === 'google_sheet');
+      const latestArchive = files.find((f) => f.role === 'daily_archive');
+      const latestExcel = files.find((f) => f.role === 'master_excel');
+      const latestPdf = files.find((f) => f.role === 'attendance_pdf');
+
+      if (!latestSheet && !latestArchive && !latestExcel && !latestPdf) {
+        if (!options.silentIfEmpty) {
+          showToast('ยังไม่พบข้อมูลหรือไฟล์ที่บันทึกไว้ในโฟลเดอร์นี้');
+        }
+        return;
+      }
+
+      setIsDriveBusy(true);
+      setErrorMessage(null);
+      try {
+        const restoredParts: string[] = [];
+        let activeRoster = excelEmployees;
+        let loadedRosterFromSheet = false;
+
+        // 1. Prefer Google Sheets database first for roster & daily records
+        if (latestSheet) {
+          const sheetData = await loadAttendanceFromGoogleSheet(
+            token,
+            latestSheet.id
+          );
+          if (sheetData.roster.length > 0) {
+            activeRoster = sheetData.roster;
+            loadedRosterFromSheet = true;
+            setExcelEmployees(sheetData.roster);
+            setExcelFileName(`${sheetData.title} (Google Sheets)`);
+            setConfirmedIds({});
+            saveMasterRosterToStorage(
+              `${sheetData.title} (Google Sheets)`,
+              sheetData.roster
+            );
+            restoredParts.push(
+              `รายชื่อจาก Google Sheets (${sheetData.roster.length} คน)`
+            );
+          }
+          if (sheetData.snapshots.length > 0) {
+            setDailySnapshots((prev) =>
+              mergeDailySnapshots(prev, sheetData.snapshots)
+            );
+            restoredParts.push(
+              `บันทึกเวลาจาก Sheets (${sheetData.snapshots.length} วัน)`
+            );
+          }
+        }
+
+        // 2. Merge legacy JSON archive if present
+        if (latestArchive) {
+          const remoteSnapshots = await downloadDriveArchive(
+            token,
+            latestArchive.id
+          );
+          if (remoteSnapshots.length > 0) {
+            setDailySnapshots((prev) =>
+              mergeDailySnapshots(prev, remoteSnapshots)
+            );
+          }
+        }
+
+        // 3. Fallback to raw Excel/CSV file if no roster was found in Google Sheets
+        if (latestExcel && !loadedRosterFromSheet) {
+          const buf = await downloadDriveFileBuffer(token, latestExcel.id);
+          const parsedExcel = parseExcelBuffer(buf, latestExcel.name);
+          activeRoster = parsedExcel;
+          setExcelEmployees(parsedExcel);
+          setExcelBuffer(buf);
+          setExcelMimeType(
+            inferExcelMimeType(latestExcel.name, latestExcel.mimeType)
+          );
+          setExcelFileName(latestExcel.name);
+          setConfirmedIds({});
+          saveMasterRosterToStorage(latestExcel.name, parsedExcel);
+          restoredParts.push(`รายชื่อ ${latestExcel.name}`);
+        } else if (latestExcel) {
+          // Keep buffer reference in case user re-syncs
+          try {
+            const buf = await downloadDriveFileBuffer(token, latestExcel.id);
+            setExcelBuffer(buf);
+            setExcelMimeType(
+              inferExcelMimeType(latestExcel.name, latestExcel.mimeType)
+            );
+          } catch {
+            // Non-critical if sheet roster is already loaded
+          }
+        }
+
+        // 4. Load latest uploaded PDF from Drive if available
+        if (latestPdf) {
+          const buf = await downloadDriveFileBuffer(token, latestPdf.id);
+          const parsedPdf = await parseAttendancePdf(buf);
+          const firstDate = parsedPdf.availableDates[0] ?? '';
+          setPdfResult(parsedPdf);
+          setPdfBuffer(buf);
+          setPdfExtractionMode('decoder');
+          setPdfFileName(latestPdf.name);
+          setSelectedDate(firstDate);
+          setRemarks({});
+
+          if (activeRoster.length > 0 && parsedPdf.availableDates.length > 0) {
+            setDailySnapshots((prev) => {
+              let next = prev;
+              for (const d of parsedPdf.availableDates) {
+                const { dateKey } = normalizeDateKey(d);
+                const existing = next.find((s) => s.dateKey === dateKey);
+                const preservedRemarks: Record<string, string> = {};
+                if (existing) {
+                  for (const rec of existing.records) {
+                    if (rec.remark) preservedRemarks[rec.key] = rec.remark;
+                  }
+                }
+                const matched = matchAttendanceData(
+                  activeRoster,
+                  parsedPdf,
+                  d,
+                  rules,
+                  {},
+                  preservedRemarks
+                );
+                const snap = buildDailySnapshot(
+                  d,
+                  latestPdf.name,
+                  parsedPdf.employees.length,
+                  matched.records
+                );
+                next = upsertDailySnapshot(next, snap);
+              }
+              return next;
+            });
+          }
+
+          restoredParts.push(`ไฟล์เวลา ${latestPdf.name}`);
+        }
+
+        if (restoredParts.length > 0) {
+          showToast(
+            `โหลดข้อมูลจาก Google Sheets / Drive สำเร็จ (${restoredParts.join(', ')})`
+          );
+        }
+      } catch (err) {
+        handleDriveError(err, 'ไม่สามารถโหลดข้อมูลจาก Google Sheets / Drive ได้');
+      } finally {
+        setIsDriveBusy(false);
+      }
+    },
+    [excelEmployees, handleDriveError, rules, showToast]
+  );
+
+  const handleGoogleSignIn = useCallback(async () => {
+    setIsSigningInDrive(true);
+    setErrorMessage(null);
+    try {
+      const { user, accessToken } = await googleSignIn();
+      setDriveUser(user);
+      setDriveAccessToken(accessToken);
+
+      const { folder, files } = await listDriveAppFiles(
+        accessToken,
+        targetDriveFolderId
+      );
+      setDriveFolderName(folder.name);
+      setDriveFiles(files);
+
+      if (files.length > 0) {
+        await loadLatestFromDrive(accessToken, files, { silentIfEmpty: true });
+      } else {
+        showToast(
+          `เชื่อมต่อโฟลเดอร์ "${folder.name}" บน Google Drive สำเร็จ พร้อมบันทึกไฟล์แล้ว`
+        );
+      }
+    } catch (err) {
+      handleDriveError(
+        err,
+        'ไม่สามารถเข้าสู่ระบบ Google Drive ได้ กรุณาลองใหม่อีกครั้ง'
+      );
+    } finally {
+      setIsSigningInDrive(false);
+    }
+  }, [handleDriveError, loadLatestFromDrive, showToast, targetDriveFolderId]);
+
+  const handleRefreshDriveFiles = useCallback(
+    async (folderOverride?: string) => {
+      if (!driveAccessToken) return;
+      const folderId = folderOverride || targetDriveFolderId;
+      setIsDriveBusy(true);
+      setErrorMessage(null);
+      try {
+        const { folder, files } = await listDriveAppFiles(
+          driveAccessToken,
+          folderId
+        );
+        setDriveFolderName(folder.name);
+        setDriveFiles(files);
+        showToast(
+          `อัปเดตรายการไฟล์ในโฟลเดอร์ "${folder.name}" แล้ว (${files.length} ไฟล์)`
+        );
+      } catch (err) {
+        handleDriveError(err, 'ไม่สามารถดึงรายการไฟล์จาก Google Drive ได้');
+      } finally {
+        setIsDriveBusy(false);
+      }
+    },
+    [driveAccessToken, handleDriveError, showToast, targetDriveFolderId]
+  );
+
+  const handleChangeDriveFolderId = useCallback(
+    (nextFolderId: string) => {
+      setTargetDriveFolderId(nextFolderId);
+      setDriveFolderName(null);
+      try {
+        window.localStorage.setItem(
+          'hr_attendance_drive_folder_id_v1',
+          nextFolderId
+        );
+      } catch {
+        // Ignore storage errors
+      }
+      if (driveAccessToken) {
+        void handleRefreshDriveFiles(nextFolderId);
+      } else {
+        showToast('อัปเดตโฟลเดอร์ Google Drive ปลายทางแล้ว');
+      }
+    },
+    [driveAccessToken, handleRefreshDriveFiles, showToast]
+  );
+
+  const handleSignOutDrive = useCallback(async () => {
+    try {
+      await logout();
+    } finally {
+      setDriveUser(null);
+      setDriveAccessToken(null);
+      setDriveFolderName(null);
+      setDriveFiles([]);
+      showToast('ออกจากระบบ Google Drive เรียบร้อยแล้ว');
+    }
+  }, [showToast]);
+
+  const handleSaveWorkspaceToDrive = useCallback(() => {
+    const driveItems: PendingDriveUploadItem[] = [];
+    if (excelBuffer && excelFileName && !excelFileName.includes('(Google Sheets)')) {
+      driveItems.push({
+        fileName: excelFileName,
+        mimeType: inferExcelMimeType(excelFileName, excelMimeType),
+        data: excelBuffer,
+        role: 'master_excel',
+        label: 'ไฟล์ต้นฉบับรายชื่อ',
+      });
+    }
+    if (pdfBuffer && pdfFileName) {
+      driveItems.push({
+        fileName: pdfFileName,
+        mimeType: 'application/pdf',
+        data: pdfBuffer,
+        role: 'attendance_pdf',
+        label: 'ไฟล์ต้นฉบับ PDF',
+      });
+    }
+
+    const folderDisplay = driveFolderName || targetDriveFolderId;
+    const sheetSummaryParts: string[] = [];
+    if (excelEmployees.length > 0) {
+      sheetSummaryParts.push(`รายชื่อ ${excelEmployees.length} คน`);
+    }
+    if (dailySnapshots.length > 0) {
+      sheetSummaryParts.push(`ผลตรวจเวลา ${dailySnapshots.length} วัน`);
+    }
+
+    openSaveConfirmation({
+      driveItems,
+      sheetSync:
+        excelEmployees.length > 0 || dailySnapshots.length > 0
+          ? {
+              roster: excelEmployees,
+              snapshots: dailySnapshots,
+              summaryLabel: sheetSummaryParts.join(' · ') || 'ข้อมูลปฏิบัติงาน',
+            }
+          : undefined,
+      title: 'ยืนยันการเก็บไฟล์ลง Drive และบันทึกลง Google Sheets',
+      description: `ระบบจะเก็บไฟล์ต้นฉบับลงในโฟลเดอร์ "${folderDisplay}" บน Google Drive และบันทึกข้อมูลตารางทั้งหมดลง Google Sheets แทนไฟล์ Excel`,
+    });
+  }, [
+    dailySnapshots,
+    driveFolderName,
+    excelBuffer,
+    excelEmployees,
+    excelFileName,
+    excelMimeType,
+    openSaveConfirmation,
+    pdfBuffer,
+    pdfFileName,
+    targetDriveFolderId,
+  ]);
+
+  const handleLoadSpecificDriveFile = useCallback(
+    async (file: SavedDriveFile) => {
+      if (!driveAccessToken) {
+        setErrorMessage('กรุณาเชื่อมต่อ Google Drive ก่อนโหลดไฟล์');
+        return;
+      }
+      setIsDriveBusy(true);
+      setErrorMessage(null);
+      try {
+        if (file.role === 'google_sheet') {
+          const sheetData = await loadAttendanceFromGoogleSheet(
+            driveAccessToken,
+            file.id
+          );
+          const loadedParts: string[] = [];
+          if (sheetData.roster.length > 0) {
+            setExcelEmployees(sheetData.roster);
+            setExcelFileName(`${sheetData.title} (Google Sheets)`);
+            setConfirmedIds({});
+            saveMasterRosterToStorage(
+              `${sheetData.title} (Google Sheets)`,
+              sheetData.roster
+            );
+            loadedParts.push(`รายชื่อ ${sheetData.roster.length} คน`);
+          }
+          if (sheetData.snapshots.length > 0) {
+            setDailySnapshots((prev) =>
+              mergeDailySnapshots(prev, sheetData.snapshots)
+            );
+            loadedParts.push(`ข้อมูลรายวัน ${sheetData.snapshots.length} วัน`);
+          }
+          showToast(
+            loadedParts.length > 0
+              ? `โหลดข้อมูลจาก Google Sheets "${sheetData.title}" สำเร็จ (${loadedParts.join(', ')})`
+              : `ไม่พบแถวข้อมูลใน Google Sheets "${sheetData.title}"`
+          );
+        } else if (file.role === 'daily_archive') {
+          const remoteSnapshots = await downloadDriveArchive(
+            driveAccessToken,
+            file.id
+          );
+          setDailySnapshots((prev) =>
+            mergeDailySnapshots(prev, remoteSnapshots)
+          );
+          showToast(
+            `โหลดคลังประวัติจาก Drive สำเร็จ (${remoteSnapshots.length} วันทำการ)`
+          );
+        } else if (file.role === 'master_excel') {
+          const buf = await downloadDriveFileBuffer(driveAccessToken, file.id);
+          const parsed = parseExcelBuffer(buf, file.name);
+          setExcelEmployees(parsed);
+          setExcelBuffer(buf);
+          setExcelMimeType(inferExcelMimeType(file.name, file.mimeType));
+          setExcelFileName(file.name);
+          setConfirmedIds({});
+          saveMasterRosterToStorage(file.name, parsed);
+          showToast(
+            `โหลดรายชื่อ "${file.name}" จาก Drive สำเร็จ (${parsed.length} รายการ)`
+          );
+        } else if (file.role === 'attendance_pdf') {
+          const buf = await downloadDriveFileBuffer(driveAccessToken, file.id);
+          const parsed = await parseAttendancePdf(buf);
+          const firstDate = parsed.availableDates[0] ?? '';
+          setPdfResult(parsed);
+          setPdfBuffer(buf);
+          setPdfExtractionMode('decoder');
+          setPdfFileName(file.name);
+          setSelectedDate(firstDate);
+          setRemarks({});
+
+          if (excelEmployees.length > 0 && parsed.availableDates.length > 0) {
+            setDailySnapshots((prev) => {
+              let next = prev;
+              for (const d of parsed.availableDates) {
+                const matched = matchAttendanceData(
+                  excelEmployees,
+                  parsed,
+                  d,
+                  rules,
+                  confirmedIds,
+                  {}
+                );
+                const snap = buildDailySnapshot(
+                  d,
+                  file.name,
+                  parsed.employees.length,
+                  matched.records
+                );
+                next = upsertDailySnapshot(next, snap);
+              }
+              return next;
+            });
+          }
+
+          showToast(
+            `โหลดไฟล์ PDF "${file.name}" จาก Drive สำเร็จ (${parsed.employees.length} รายชื่อ)`
+          );
+        }
+      } catch (err) {
+        handleDriveError(
+          err,
+          `ไม่สามารถโหลดไฟล์ "${file.name}" จาก Google Drive / Sheets ได้`
+        );
+      } finally {
+        setIsDriveBusy(false);
+      }
+    },
+    [
+      confirmedIds,
+      driveAccessToken,
+      excelEmployees,
+      handleDriveError,
+      rules,
+      showToast,
+    ]
+  );
+
+  const handleRequestDeleteDriveFile = useCallback(
+    (file: SavedDriveFile) => {
+      if (!driveAccessToken) return;
+      setConfirmModal({
+        title: 'ยืนยันการลบไฟล์ออกจาก Google Drive',
+        description:
+          'การลบไฟล์นี้จะลบไฟล์ออกจาก Google Drive ของคุณทันที และไม่สามารถกู้คืนได้จากแอปนี้',
+        details: [`ลบไฟล์ถาวร: ${file.name}`],
+        confirmLabel: 'ยืนยันลบไฟล์',
+        variant: 'danger',
+        onConfirm: async () => {
+          setIsDriveBusy(true);
+          setErrorMessage(null);
+          try {
+            await deleteDriveFile(driveAccessToken, file.id);
+            setDriveFiles((prev) => prev.filter((f) => f.id !== file.id));
+            setConfirmModal(null);
+            showToast(`ลบไฟล์ "${file.name}" ออกจาก Google Drive แล้ว`);
+          } catch (err) {
+            setConfirmModal(null);
+            handleDriveError(err, 'ไม่สามารถลบไฟล์ออกจาก Google Drive ได้');
+          } finally {
+            setIsDriveBusy(false);
+          }
+        },
+      });
+    },
+    [driveAccessToken, handleDriveError, showToast]
+  );
+
   const handleUploadExcel = useCallback(
     async (file: File) => {
       setIsLoading(true);
       setErrorMessage(null);
       try {
         const buf = await file.arrayBuffer();
+        const mimeType = inferExcelMimeType(file.name, file.type);
         const parsed = parseExcelBuffer(buf, file.name);
         setExcelEmployees(parsed);
+        setExcelBuffer(buf);
+        setExcelMimeType(mimeType);
         setExcelFileName(file.name);
         setConfirmedIds({});
         saveMasterRosterToStorage(file.name, parsed);
         showToast(`อัปเดตทะเบียนรายชื่อหลักสำเร็จ (${parsed.length} รายการ)`);
+
+        if (driveAccessToken && autoPromptAfterUpload) {
+          openSaveConfirmation({
+            driveItems: [
+              {
+                fileName: file.name,
+                mimeType,
+                data: buf,
+                role: 'master_excel',
+                label: 'ไฟล์ต้นฉบับรายชื่อ',
+              },
+            ],
+            sheetSync: {
+              roster: parsed,
+              snapshots: dailySnapshots,
+              summaryLabel: `อัปเดตแท็บรายชื่อบุคลากร ${parsed.length} คน`,
+            },
+            title: 'เก็บไฟล์ลง Drive และบันทึกรายชื่อลง Google Sheets หรือไม่?',
+            description: `ระบบจะเก็บไฟล์ "${file.name}" ลงในโฟลเดอร์ "${driveFolderName || targetDriveFolderId}" และบันทึกข้อมูลรายชื่อลง Google Sheets แทนไฟล์ Excel`,
+          });
+        }
       } catch (err) {
         setErrorMessage(
           err instanceof Error
@@ -190,7 +957,15 @@ export default function App() {
         setIsLoading(false);
       }
     },
-    [showToast]
+    [
+      autoPromptAfterUpload,
+      dailySnapshots,
+      driveAccessToken,
+      driveFolderName,
+      openSaveConfirmation,
+      showToast,
+      targetDriveFolderId,
+    ]
   );
 
   const handleUploadPdf = useCallback(
@@ -209,33 +984,55 @@ export default function App() {
         setRemarks({});
 
         // Auto-save all dates present in the uploaded PDF into the daily archive
+        let updatedArchive = dailySnapshots;
+        const uploadedDateKeys: string[] = [];
         if (excelEmployees.length > 0 && parsed.availableDates.length > 0) {
-          setDailySnapshots((prev) => {
-            let next = prev;
-            for (const d of parsed.availableDates) {
-              const matched = matchAttendanceData(
-                excelEmployees,
-                parsed,
-                d,
-                rules,
-                confirmedIds,
-                {}
-              );
-              const snap = buildDailySnapshot(
-                d,
-                file.name,
-                parsed.employees.length,
-                matched.records
-              );
-              next = upsertDailySnapshot(next, snap);
-            }
-            return next;
-          });
+          for (const d of parsed.availableDates) {
+            const matched = matchAttendanceData(
+              excelEmployees,
+              parsed,
+              d,
+              rules,
+              confirmedIds,
+              {}
+            );
+            const snap = buildDailySnapshot(
+              d,
+              file.name,
+              parsed.employees.length,
+              matched.records
+            );
+            uploadedDateKeys.push(snap.dateKey);
+            updatedArchive = upsertDailySnapshot(updatedArchive, snap);
+          }
+          setDailySnapshots(updatedArchive);
         }
 
         showToast(
           `อ่านไฟล์ PDF สำเร็จ (${parsed.employees.length} รายชื่อ, ${parsed.availableDates.length} วันทำการ)`
         );
+
+        if (driveAccessToken && autoPromptAfterUpload) {
+          openSaveConfirmation({
+            driveItems: [
+              {
+                fileName: file.name,
+                mimeType: 'application/pdf',
+                data: buf,
+                role: 'attendance_pdf',
+                label: 'ไฟล์ต้นฉบับ PDF',
+              },
+            ],
+            sheetSync: {
+              roster: excelEmployees,
+              snapshots: updatedArchive,
+              includeDailyTabsForDateKeys: uploadedDateKeys,
+              summaryLabel: `บันทึกผลตรวจเวลา ${parsed.availableDates.length} วัน (สะสม ${updatedArchive.length} วัน)`,
+            },
+            title: 'เก็บไฟล์ PDF ลง Drive และบันทึกข้อมูลลง Google Sheets หรือไม่?',
+            description: `ระบบจะเก็บไฟล์ "${file.name}" ลงในโฟลเดอร์ "${driveFolderName || targetDriveFolderId}" และบันทึกตารางผลตรวจเวลาลง Google Sheets แทนไฟล์ Excel`,
+          });
+        }
       } catch (err) {
         setErrorMessage(
           err instanceof Error
@@ -246,7 +1043,18 @@ export default function App() {
         setIsLoading(false);
       }
     },
-    [confirmedIds, excelEmployees, rules, showToast]
+    [
+      autoPromptAfterUpload,
+      confirmedIds,
+      dailySnapshots,
+      driveAccessToken,
+      driveFolderName,
+      excelEmployees,
+      openSaveConfirmation,
+      rules,
+      showToast,
+      targetDriveFolderId,
+    ]
   );
 
   const handleBatchUploadPdfs = useCallback(
@@ -262,6 +1070,8 @@ export default function App() {
       let latestPdf: PdfParseResult | null = null;
       let latestBuffer: ArrayBuffer | null = null;
       let latestFileName = '';
+      const uploadedPdfs: Array<{ fileName: string; data: ArrayBuffer }> = [];
+      const uploadedDateKeys: string[] = [];
 
       try {
         let updatedArchive = dailySnapshots;
@@ -272,6 +1082,7 @@ export default function App() {
           latestPdf = parsed;
           latestBuffer = buf;
           latestFileName = file.name;
+          uploadedPdfs.push({ fileName: file.name, data: buf });
 
           const datesToProcess =
             parsed.availableDates.length > 0
@@ -294,6 +1105,7 @@ export default function App() {
               parsed.employees.length,
               matched.records
             );
+            uploadedDateKeys.push(snap.dateKey);
             updatedArchive = upsertDailySnapshot(updatedArchive, snap);
             importedDays++;
           }
@@ -313,6 +1125,26 @@ export default function App() {
         showToast(
           `นำเข้าและบันทึกข้อมูลลงคลังรายเดือนสำเร็จ ${importedDays} วันทำการ`
         );
+
+        if (driveAccessToken && autoPromptAfterUpload && uploadedPdfs.length > 0) {
+          openSaveConfirmation({
+            driveItems: uploadedPdfs.map((item) => ({
+              fileName: item.fileName,
+              mimeType: 'application/pdf',
+              data: item.data,
+              role: 'attendance_pdf',
+              label: 'ไฟล์ต้นฉบับ PDF',
+            })),
+            sheetSync: {
+              roster: excelEmployees,
+              snapshots: updatedArchive,
+              includeDailyTabsForDateKeys: uploadedDateKeys,
+              summaryLabel: `บันทึกผลตรวจเวลา ${importedDays} วัน (สะสม ${updatedArchive.length} วัน)`,
+            },
+            title: 'เก็บไฟล์ PDF ลง Drive และบันทึกข้อมูลลง Google Sheets หรือไม่?',
+            description: `ระบบจะเก็บไฟล์ PDF ทั้ง ${uploadedPdfs.length} ไฟล์ลงในโฟลเดอร์ "${driveFolderName || targetDriveFolderId}" และบันทึกตารางผลตรวจเวลาลง Google Sheets แทนไฟล์ Excel`,
+          });
+        }
       } catch (err) {
         setErrorMessage(
           err instanceof Error
@@ -323,7 +1155,18 @@ export default function App() {
         setIsBatchImporting(false);
       }
     },
-    [confirmedIds, dailySnapshots, excelEmployees, rules, showToast]
+    [
+      autoPromptAfterUpload,
+      confirmedIds,
+      dailySnapshots,
+      driveAccessToken,
+      driveFolderName,
+      excelEmployees,
+      openSaveConfirmation,
+      rules,
+      showToast,
+      targetDriveFolderId,
+    ]
   );
 
   const handleRunAiOcr = useCallback(async () => {
@@ -672,6 +1515,16 @@ export default function App() {
         totalPdf={pdfResult?.employees.length ?? 0}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
+        driveConnected={Boolean(driveAccessToken)}
+        driveUserName={driveUser?.displayName ?? null}
+        driveUserEmail={driveUser?.email ?? null}
+        driveFileCount={driveFiles.length}
+        activeSheetUrl={activeSheetUrl}
+        isSigningInDrive={isSigningInDrive}
+        isDriveBusy={isDriveBusy}
+        onGoogleSignIn={() => void handleGoogleSignIn()}
+        onSaveToDrive={handleSaveWorkspaceToDrive}
+        onSignOutDrive={() => void handleSignOutDrive()}
       />
 
       {/* Main Content Area */}
@@ -722,23 +1575,21 @@ export default function App() {
 
             <button
               type="button"
-              disabled={!matchResult}
-              onClick={() =>
-                matchResult &&
-                exportAttendanceToExcel(
-                  matchResult.records,
-                  matchResult.unmatchedPdf,
-                  matchResult.summary,
-                  activeDateInfo?.thaiDateLabel || selectedDate,
-                  rules.auditMode
-                )
-              }
-              className="clay-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold disabled:opacity-50 whitespace-nowrap shrink-0"
+              disabled={isDriveBusy || isSigningInDrive || (!matchResult && excelEmployees.length === 0)}
+              onClick={() => {
+                if (driveAccessToken) {
+                  handleSaveWorkspaceToDrive();
+                } else {
+                  void handleGoogleSignIn();
+                }
+              }}
+              className="clay-btn-emerald inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold disabled:opacity-50 whitespace-nowrap shrink-0"
             >
-              <Download className="w-3.5 h-3.5" />
+              <Table2 className="w-3.5 h-3.5" />
               <span>
-                ส่งออก Excel เฉพาะวัน
-                {activeDateInfo ? ` (${activeDateInfo.thaiDateLabel})` : ''}
+                {driveAccessToken
+                  ? `บันทึกลง Google Sheets${activeDateInfo ? ` (${activeDateInfo.thaiDateLabel})` : ''}`
+                  : 'เชื่อมต่อ Google เพื่อบันทึกลง Sheets'}
               </span>
             </button>
           </div>
@@ -984,6 +1835,37 @@ export default function App() {
               pdfFileName={pdfFileName}
               summary={matchResult?.summary ?? null}
               isLoading={isLoading}
+              driveSection={
+                <GoogleDriveSyncCard
+                  user={driveUser}
+                  isConnected={Boolean(driveAccessToken)}
+                  isSigningIn={isSigningInDrive}
+                  isDriveBusy={isDriveBusy}
+                  driveFolderId={targetDriveFolderId}
+                  driveFolderName={driveFolderName}
+                  activeSheetId={activeDriveSheet?.id ?? null}
+                  activeSheetName={activeDriveSheet?.name ?? null}
+                  driveFiles={driveFiles}
+                  hasLocalExcelBuffer={Boolean(excelBuffer)}
+                  hasLocalPdfBuffer={Boolean(pdfBuffer)}
+                  savedDaysCount={dailySnapshots.length}
+                  autoPromptAfterUpload={autoPromptAfterUpload}
+                  onToggleAutoPrompt={setAutoPromptAfterUpload}
+                  onChangeFolderId={handleChangeDriveFolderId}
+                  onSignIn={() => void handleGoogleSignIn()}
+                  onSignOut={() => void handleSignOutDrive()}
+                  onRefreshList={() => void handleRefreshDriveFiles()}
+                  onSaveWorkspaceToDrive={handleSaveWorkspaceToDrive}
+                  onLoadLatestFromDrive={() =>
+                    driveAccessToken &&
+                    void loadLatestFromDrive(driveAccessToken, driveFiles)
+                  }
+                  onLoadSpecificFile={(file) =>
+                    void handleLoadSpecificDriveFile(file)
+                  }
+                  onRequestDeleteFile={handleRequestDeleteDriveFile}
+                />
+              }
             />
           ) : isLoading ? (
             <div className="space-y-4">
@@ -1148,6 +2030,23 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {/* Explicit Confirmation Modal for all Google Drive Write/Overwrite/Delete Operations */}
+      <DriveConfirmModal
+        open={Boolean(confirmModal)}
+        title={confirmModal?.title ?? ''}
+        description={confirmModal?.description ?? ''}
+        details={confirmModal?.details}
+        confirmLabel={confirmModal?.confirmLabel ?? 'ยืนยัน'}
+        variant={confirmModal?.variant ?? 'primary'}
+        isBusy={isDriveBusy}
+        onConfirm={() => {
+          if (confirmModal) void confirmModal.onConfirm();
+        }}
+        onCancel={() => {
+          if (!isDriveBusy) setConfirmModal(null);
+        }}
+      />
 
       {/* Transient Feedback Toast */}
       {toastMessage && (

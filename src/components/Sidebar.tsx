@@ -1,13 +1,19 @@
 import {
   AlertTriangle,
   ClipboardCheck,
+  Cloud,
+  CloudUpload,
+  ExternalLink,
   FileSpreadsheet,
   FileText,
   GitBranch,
   LayoutDashboard,
+  Loader2,
+  LogOut,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
+import { GoogleGLogo } from './GoogleDriveSyncCard';
 
 export type AppView =
   | 'dashboard'
@@ -29,6 +35,16 @@ interface SidebarProps {
   totalPdf: number;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  driveConnected: boolean;
+  driveUserName: string | null;
+  driveUserEmail: string | null;
+  driveFileCount: number;
+  activeSheetUrl?: string | null;
+  isSigningInDrive: boolean;
+  isDriveBusy: boolean;
+  onGoogleSignIn: () => void;
+  onSaveToDrive: () => void;
+  onSignOutDrive: () => void;
 }
 
 export function Sidebar({
@@ -43,6 +59,16 @@ export function Sidebar({
   totalPdf,
   mobileOpen,
   onCloseMobile,
+  driveConnected,
+  driveUserName,
+  driveUserEmail,
+  driveFileCount,
+  activeSheetUrl,
+  isSigningInDrive,
+  isDriveBusy,
+  onGoogleSignIn,
+  onSaveToDrive,
+  onSignOutDrive,
 }: SidebarProps) {
   const mainNav: Array<{
     id: AppView;
@@ -186,8 +212,97 @@ export function Sidebar({
         </div>
       </nav>
 
-      {/* Active Dataset Summary Footer */}
-      <div className="p-3.5">
+      {/* Google Drive Sync + Active Dataset Summary Footer */}
+      <div className="p-3.5 space-y-3">
+        {/* Compact Google Drive & Sheets Card */}
+        <div className="clay-yellow-card p-3.5 space-y-2.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#6B4308]">
+              <Cloud className="w-3.5 h-3.5 text-[#1F74EC]" />
+              <span>Drive &amp; Google Sheets</span>
+            </span>
+            {driveConnected && (
+              <span className="font-mono text-[10px] font-semibold bg-white/85 text-emerald-700 px-2 py-0.5 rounded-lg tabular-nums">
+                {driveFileCount} ไฟล์
+              </span>
+            )}
+          </div>
+
+          {!driveConnected ? (
+            <div className="space-y-2">
+              <p className="text-[11px] text-[#7A4B06]/90 leading-snug">
+                เก็บไฟล์ใน Drive และบันทึกข้อมูลลง Google Sheets อัตโนมัติ
+              </p>
+              <button
+                type="button"
+                onClick={onGoogleSignIn}
+                disabled={isSigningInDrive}
+                className="w-full font-sans inline-flex items-center justify-center gap-2.5 h-9 px-3 rounded-full bg-white text-[#1f1f1f] border border-[#747775] hover:bg-[#f8f9fa] shadow-xs text-xs font-medium transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                {isSigningInDrive ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#4285F4]" />
+                ) : (
+                  <GoogleGLogo className="w-4 h-4" />
+                )}
+                <span className="truncate">
+                  {isSigningInDrive ? 'กำลังเชื่อมต่อ...' : 'เชื่อมต่อ Google'}
+                </span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <div className="min-w-0 leading-tight">
+                <div className="font-semibold text-[#123764] truncate">
+                  {driveUserName || 'บัญชี Google'}
+                </div>
+                {driveUserEmail && (
+                  <div className="text-[10px] text-[#7A4B06]/85 truncate">
+                    {driveUserEmail}
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onSaveToDrive}
+                  disabled={isDriveBusy}
+                  className="flex-1 clay-btn-emerald inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold disabled:opacity-50 whitespace-nowrap"
+                >
+                  {isDriveBusy ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <CloudUpload className="w-3 h-3" />
+                  )}
+                  <span>บันทึกลง Sheets</span>
+                </button>
+                {activeSheetUrl && (
+                  <a
+                    href={activeSheetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="เปิดฐานข้อมูล Google Sheets"
+                    aria-label="เปิดฐานข้อมูล Google Sheets"
+                    className="clay-btn-white p-1.5 text-emerald-700 hover:text-emerald-800"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={onSignOutDrive}
+                  disabled={isDriveBusy}
+                  title="ออกจากระบบ Google"
+                  aria-label="ออกจากระบบ Google"
+                  className="clay-btn-white p-1.5 text-[#557DA8] hover:text-rose-600 disabled:opacity-50"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Active Dataset Summary */}
         <div className="clay-mint-card p-4 space-y-3 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-emerald-800">
