@@ -1,0 +1,406 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Anuphan", "IBM Plex Sans Thai", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "IBM Plex Sans Thai", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    color-scheme: light;
+    background-color: #E3F1FF;
+  }
+
+  body {
+    background:
+      radial-gradient(circle at 12% 10%, rgba(186, 230, 253, 0.72) 0%, transparent 42%),
+      radial-gradient(circle at 86% 12%, rgba(254, 240, 138, 0.48) 0%, transparent 38%),
+      radial-gradient(circle at 18% 86%, rgba(167, 243, 208, 0.52) 0%, transparent 42%),
+      radial-gradient(circle at 82% 84%, rgba(186, 230, 253, 0.58) 0%, transparent 42%),
+      linear-gradient(148deg, #EAF5FF 0%, #E2F3FF 48%, #E7FAF2 100%);
+    background-attachment: fixed;
+    color: #143254;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* ============================================================================
+   Sky Blue + Light Green + Pastel Yellow 3D Claymorphism Design System
+   ============================================================================ */
+
+.clay-sidebar {
+  background: linear-gradient(180deg, #F5FBFF 0%, #E8F4FF 58%, #E4F8F0 100%);
+  box-shadow:
+    10px 0 30px rgba(37, 114, 218, 0.11),
+    inset -6px 0 14px rgba(147, 197, 253, 0.28),
+    inset 4px 0 12px rgba(255, 255, 255, 0.95);
+  border-right: 1px solid rgba(255, 255, 255, 0.88);
+}
+
+.clay-topbar {
+  background: linear-gradient(90deg, rgba(247, 252, 255, 0.92) 0%, rgba(238, 248, 255, 0.9) 65%, rgba(254, 252, 232, 0.88) 100%);
+  backdrop-filter: blur(14px);
+  box-shadow:
+    0 10px 26px rgba(37, 114, 218, 0.09),
+    inset 0 -3px 8px rgba(147, 197, 253, 0.22),
+    inset 0 2px 6px rgba(255, 255, 255, 0.95);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.88);
+}
+
+.clay-card {
+  background: linear-gradient(155deg, #FFFFFF 0%, #F4FAFF 100%);
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  border-radius: 1.75rem;
+  box-shadow:
+    10px 14px 30px rgba(37, 114, 218, 0.12),
+    3px 5px 12px rgba(37, 114, 218, 0.06),
+    inset -6px -8px 16px rgba(147, 197, 253, 0.24),
+    inset 6px 8px 16px rgba(255, 255, 255, 0.96);
+}
+
+.clay-hero {
+  background: linear-gradient(132deg, #4AA8FF 0%, #2682F3 56%, #1D99C9 100%);
+  border: 1.5px solid rgba(191, 226, 255, 0.6);
+  border-radius: 1.75rem;
+  box-shadow:
+    0 18px 34px rgba(28, 102, 220, 0.24),
+    0 6px 14px rgba(29, 153, 201, 0.16),
+    inset 6px 8px 18px rgba(210, 240, 255, 0.52),
+    inset -8px -10px 20px rgba(14, 67, 148, 0.32);
+}
+
+.clay-hero-band {
+  background: linear-gradient(132deg, #4AA8FF 0%, #2682F3 58%, #1C96C7 100%);
+  box-shadow:
+    inset 6px 8px 18px rgba(210, 240, 255, 0.48),
+    inset -6px -8px 18px rgba(14, 67, 148, 0.28);
+}
+
+.clay-subcard {
+  background: linear-gradient(150deg, #FFFFFF 0%, #EFF7FF 100%);
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  border-radius: 1.25rem;
+  box-shadow:
+    6px 9px 18px rgba(37, 114, 218, 0.1),
+    inset -4px -5px 10px rgba(147, 197, 253, 0.24),
+    inset 4px 5px 10px rgba(255, 255, 255, 0.96);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 180ms ease;
+}
+
+.clay-subcard:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    8px 13px 24px rgba(37, 114, 218, 0.16),
+    inset -4px -5px 10px rgba(147, 197, 253, 0.3),
+    inset 4px 5px 12px rgba(255, 255, 255, 0.98);
+}
+
+.clay-subcard-active {
+  background: linear-gradient(150deg, #F0F8FF 0%, #D9ECFF 100%);
+  border: 1.5px solid rgba(56, 152, 255, 0.65);
+  border-radius: 1.25rem;
+  box-shadow:
+    6px 10px 22px rgba(37, 114, 218, 0.2),
+    inset -4px -6px 12px rgba(59, 130, 246, 0.22),
+    inset 4px 5px 12px rgba(255, 255, 255, 0.95);
+}
+
+/* Soft Light Green (Mint) Puffy 3D Clay Card */
+.clay-mint-card {
+  background: linear-gradient(150deg, #F7FFFA 0%, #DCFCE8 100%);
+  border: 1.5px solid rgba(255, 255, 255, 0.94);
+  border-radius: 1.25rem;
+  box-shadow:
+    6px 9px 18px rgba(16, 185, 129, 0.14),
+    inset -4px -5px 11px rgba(110, 231, 183, 0.34),
+    inset 4px 5px 10px rgba(255, 255, 255, 0.97);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 180ms ease;
+}
+
+.clay-mint-card:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    8px 13px 24px rgba(16, 185, 129, 0.2),
+    inset -4px -5px 11px rgba(110, 231, 183, 0.42),
+    inset 4px 5px 12px rgba(255, 255, 255, 0.99);
+}
+
+.clay-mint-card-active {
+  background: linear-gradient(150deg, #EEFFF5 0%, #C7F9DC 100%);
+  border: 1.5px solid rgba(34, 197, 94, 0.65);
+  border-radius: 1.25rem;
+  box-shadow:
+    6px 10px 22px rgba(16, 185, 129, 0.24),
+    inset -4px -6px 12px rgba(52, 211, 153, 0.32),
+    inset 4px 5px 12px rgba(255, 255, 255, 0.96);
+}
+
+/* Soft Pastel Yellow (Buttercream) Puffy 3D Clay Card */
+.clay-yellow-card {
+  background: linear-gradient(150deg, #FFFEF5 0%, #FEF3B8 100%);
+  border: 1.5px solid rgba(255, 255, 255, 0.94);
+  border-radius: 1.25rem;
+  box-shadow:
+    6px 9px 18px rgba(217, 159, 6, 0.14),
+    inset -4px -5px 11px rgba(252, 211, 77, 0.36),
+    inset 4px 5px 10px rgba(255, 255, 255, 0.97);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 180ms ease;
+}
+
+.clay-yellow-card:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    8px 13px 24px rgba(217, 159, 6, 0.2),
+    inset -4px -5px 11px rgba(252, 211, 77, 0.44),
+    inset 4px 5px 12px rgba(255, 255, 255, 0.99);
+}
+
+.clay-yellow-card-active {
+  background: linear-gradient(150deg, #FFFCE8 0%, #FDE992 100%);
+  border: 1.5px solid rgba(234, 179, 8, 0.7);
+  border-radius: 1.25rem;
+  box-shadow:
+    6px 10px 22px rgba(217, 159, 6, 0.24),
+    inset -4px -6px 12px rgba(245, 158, 11, 0.26),
+    inset 4px 5px 12px rgba(255, 255, 255, 0.96);
+}
+
+.clay-amber-panel {
+  background: linear-gradient(150deg, #FFFEF3 0%, #FEF2B8 100%);
+  border: 1.5px solid rgba(255, 255, 255, 0.94);
+  border-radius: 1.35rem;
+  box-shadow:
+    6px 10px 20px rgba(217, 159, 6, 0.13),
+    inset -4px -6px 12px rgba(252, 211, 77, 0.34),
+    inset 5px 6px 12px rgba(255, 255, 255, 0.96);
+}
+
+.clay-ice-panel {
+  background: linear-gradient(150deg, #F8FCFF 0%, #E8F4FF 100%);
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  border-radius: 1.35rem;
+  box-shadow:
+    6px 10px 20px rgba(37, 114, 218, 0.1),
+    inset -4px -6px 12px rgba(147, 197, 253, 0.25),
+    inset 5px 6px 12px rgba(255, 255, 255, 0.95);
+}
+
+.clay-track {
+  background: #DCEBFF;
+  border-radius: 0.95rem;
+  box-shadow:
+    inset 3px 4px 8px rgba(37, 114, 218, 0.16),
+    inset -3px -4px 8px rgba(255, 255, 255, 0.85);
+}
+
+.clay-tab-active {
+  background: linear-gradient(150deg, #FFFFFF 0%, #F1F8FF 100%);
+  color: #14499E;
+  border-radius: 0.75rem;
+  box-shadow:
+    3px 5px 10px rgba(37, 114, 218, 0.16),
+    inset -2px -3px 6px rgba(147, 197, 253, 0.28),
+    inset 2px 3px 6px rgba(255, 255, 255, 0.98);
+}
+
+.clay-btn-primary {
+  background: linear-gradient(145deg, #4BA8FF 0%, #2279F0 100%);
+  color: #ffffff;
+  border: 1px solid rgba(191, 226, 255, 0.5);
+  border-radius: 0.95rem;
+  box-shadow:
+    4px 7px 16px rgba(34, 121, 240, 0.34),
+    inset 3px 4px 8px rgba(191, 226, 255, 0.52),
+    inset -3px -4px 8px rgba(16, 65, 165, 0.36);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    filter 160ms ease;
+}
+
+.clay-btn-primary:hover:not(:disabled) {
+  transform: translateY(-1.5px);
+  filter: brightness(1.04);
+  box-shadow:
+    6px 10px 22px rgba(34, 121, 240, 0.4),
+    inset 3px 4px 10px rgba(219, 238, 255, 0.6),
+    inset -3px -4px 8px rgba(16, 65, 165, 0.36);
+}
+
+.clay-btn-primary:active:not(:disabled) {
+  transform: translateY(0px) scale(0.985);
+}
+
+.clay-btn-white {
+  background: linear-gradient(150deg, #FFFFFF 0%, #EDF6FF 100%);
+  color: #1652B0;
+  border: 1.5px solid rgba(255, 255, 255, 0.95);
+  border-radius: 0.95rem;
+  box-shadow:
+    4px 7px 16px rgba(15, 62, 158, 0.2),
+    inset -3px -4px 8px rgba(147, 197, 253, 0.35),
+    inset 3px 4px 8px rgba(255, 255, 255, 0.98);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.clay-btn-white:hover:not(:disabled) {
+  transform: translateY(-1.5px);
+  box-shadow:
+    6px 10px 20px rgba(15, 62, 158, 0.26),
+    inset -3px -4px 8px rgba(147, 197, 253, 0.4),
+    inset 3px 4px 10px rgba(255, 255, 255, 1);
+}
+
+.clay-btn-white:active:not(:disabled) {
+  transform: translateY(0px) scale(0.985);
+}
+
+.clay-btn-soft {
+  background: linear-gradient(150deg, #F6FAFF 0%, #E1EFFF 100%);
+  color: #1955AD;
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  border-radius: 0.95rem;
+  box-shadow:
+    4px 6px 14px rgba(37, 114, 218, 0.14),
+    inset -3px -4px 8px rgba(147, 197, 253, 0.32),
+    inset 3px 4px 8px rgba(255, 255, 255, 0.95);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.clay-btn-soft:hover:not(:disabled) {
+  transform: translateY(-1.5px);
+  box-shadow:
+    6px 9px 18px rgba(37, 114, 218, 0.2),
+    inset -3px -4px 8px rgba(147, 197, 253, 0.38),
+    inset 3px 4px 8px rgba(255, 255, 255, 0.98);
+}
+
+.clay-btn-yellow {
+  background: linear-gradient(150deg, #FFFDE8 0%, #FDE896 100%);
+  color: #7A4B06;
+  border: 1.5px solid rgba(255, 255, 255, 0.94);
+  border-radius: 0.95rem;
+  box-shadow:
+    4px 7px 16px rgba(180, 122, 6, 0.2),
+    inset -3px -4px 8px rgba(245, 192, 36, 0.38),
+    inset 3px 4px 8px rgba(255, 255, 255, 0.98);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.clay-btn-yellow:hover:not(:disabled) {
+  transform: translateY(-1.5px);
+  box-shadow:
+    6px 10px 20px rgba(180, 122, 6, 0.26),
+    inset -3px -4px 8px rgba(245, 192, 36, 0.45),
+    inset 3px 4px 10px rgba(255, 255, 255, 1);
+}
+
+.clay-btn-yellow:active:not(:disabled) {
+  transform: translateY(0px) scale(0.985);
+}
+
+.clay-btn-emerald {
+  background: linear-gradient(150deg, #EEFFF5 0%, #BEF5D6 100%);
+  color: #065F46;
+  border: 1.5px solid rgba(255, 255, 255, 0.94);
+  border-radius: 0.95rem;
+  box-shadow:
+    4px 7px 16px rgba(16, 185, 129, 0.2),
+    inset -3px -4px 8px rgba(74, 222, 128, 0.38),
+    inset 3px 4px 8px rgba(255, 255, 255, 0.98);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.clay-btn-emerald:hover:not(:disabled) {
+  transform: translateY(-1.5px);
+  box-shadow:
+    6px 10px 20px rgba(16, 185, 129, 0.26),
+    inset -3px -4px 8px rgba(74, 222, 128, 0.46),
+    inset 3px 4px 10px rgba(255, 255, 255, 1);
+}
+
+.clay-btn-emerald:active:not(:disabled) {
+  transform: translateY(0px) scale(0.985);
+}
+
+.clay-input {
+  background: #F4F9FF;
+  border: 1.5px solid rgba(191, 219, 254, 0.85);
+  border-radius: 0.95rem;
+  color: #143254;
+  box-shadow:
+    inset 3px 4px 8px rgba(37, 114, 218, 0.1),
+    inset -3px -3px 6px rgba(255, 255, 255, 0.9);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.clay-input:focus {
+  outline: none;
+  border-color: #3898FF;
+  box-shadow:
+    0 0 0 3px rgba(56, 152, 255, 0.2),
+    inset 2px 3px 6px rgba(37, 114, 218, 0.08);
+}
+
+.clay-table-head {
+  background: linear-gradient(180deg, #EEF6FF 0%, #E4F0FF 100%);
+}
+
+/* Soft sky-blue custom scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(219, 234, 254, 0.35);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(96, 165, 250, 0.45);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(59, 130, 246, 0.68);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+  }
+  .clay-card,
+  .clay-subcard,
+  .clay-hero {
+    box-shadow: none !important;
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "ระบบตรวจสอบเวลาปฏิบัติงาน (HR Attendance Matcher)",
+  "description": "ระบบตรวจสอบการมาทำงานอัตโนมัติ โดยเชื่อมโยงรายชื่อและเลขตำแหน่งจากไฟล์ Excel/CSV เข้ากับรายงานเวลาสแกนจากไฟล์ PDF",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

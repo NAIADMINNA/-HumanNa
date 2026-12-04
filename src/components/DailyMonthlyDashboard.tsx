@@ -1,0 +1,1050 @@
+import { useMemo, useRef, useState } from 'react';
+import {
+  CalendarDays,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  FolderUp,
+  Search,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import type { AttendanceStatus, AuditMode } from '../types/attendance';
+import {
+  computeMonthlyRollups,
+  formatThaiMonthLabel,
+  type DailyAuditSnapshot,
+  type EmployeeMonthlyRollup,
+} from '../utils/dailyArchive';
+import {
+  exportMonthlyReportToExcel,
+  exportSingleDaySnapshotToExcel,
+} from '../utils/exporter';
+
+interface DailyMonthlyDashboardProps {
+  snapshots: DailyAuditSnapshot[];
+  auditMode: AuditMode;
+  activeDateKey: string | null;
+  masterExcelFileName: string;
+  masterEmployeeCount: number;
+  isBatchImporting: boolean;
+  onBatchUploadPdfs: (files: FileList) => void;
+  onOpenDaySnapshot: (snapshot: DailyAuditSnapshot) => void;
+  onDeleteDaySnapshot: (dateKey: string) => void;
+  onSaveCurrentDay: () => void;
+  canSaveCurrentDay: boolean;
+  currentDayLabel: string;
+}
+
+type TableViewMode = 'summary' | 'matrix';
+type PersonFilter = 'all' | 'has_late' | 'has_absent' | 'perfect';
+
+function getAbsentDays(emp: EmployeeMonthlyRollup): number {
+  return emp.incompleteScanCount + emp.noScanCount + emp.notInPdfCount;
+}
+
+function renderMatrixCell(
+  cell: {
+    status: AttendanceStatus;
+    firstTime: string | null;
+    lastTime: string | null;
+    lateMinutes: number;
+    remark: string;
+  },
+  auditMode: AuditMode
+) {
+  const isMorning = auditMode === 'morning';
+  if (cell.status === 'on_time') {
+    return (
+      <span
+        className="text-emerald-700 font-mono text-xs font-medium tabular-nums"
+        title={
+          isMorning
+            ? `มาทันเวลา ${cell.firstTime ?? '—'} น.`
+            : `เข้า ${cell.firstTime ?? '—'} ออก ${cell.lastTime ?? '—'}`
+        }
+      >
+        {cell.firstTime ?? 'ทันเวลา'}
+      </span>
+    );
+  }
+  if (cell.status === 'late' || cell.status === 'late_and_early_out') {
+    return (
+      <div
+        className="leading-tight"
+        title={`เข้า ${cell.firstTime ?? '—'} น. (สาย ${cell.lateMinutes} นาที)`}
+      >
+        <div className="text-amber-700 font-mono text-xs font-semibold tabular-nums">
+          สาย {cell.lateMinutes} น.
+        </div>
+        {cell.firstTime && (
+          <div className="text-[10px] font-mono text-slate-400 tabular-nums">
+            {cell.firstTime}
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (cell.status === 'early_out') {
+    return <span className="text-amber-700 text-xs">กลับก่อน</span>;
+  }
+  if (cell.status === 'incomplete_scan') {
+    return (
+      <span
+        className="text-orange-700 text-xs font-medium"
+        title={
+          cell.remark ||
+          (isMorning
+            ? `ไม่พบสแกนเช้า (พบเวลา ${cell.firstTime ?? cell.lastTime ?? ''} น.)`
+            : `สแกนไม่ครบ (${cell.firstTime ?? cell.lastTime ?? ''})`)
+        }
+      >
+        {cell.remark || 'ไม่มีเช้า'}
+      </span>
+    );
+  }
+  if (cell.status === 'no_scan') {
+    return (
+      <span
+        className={
+          cell.remark
+            ? 'text-slate-700 text-xs font-medium'
+            : 'text-rose-700 text-xs font-medium'
+        }
+        title={cell.remark || 'ไม่พบเวลาสแกนใน PDF'}
+      >
+        {cell.remark || 'ไม่มา'}
+      </span>
+    );
+  }
+  return (
+    <span className="text-slate-400 text-xs" title="ไม่มีชื่อในไฟล์ PDF">
+      ไม่มีใน PDF
+    </span>
+  );
+}
+
+export function DailyMonthlyDashboard({
+  snapshots,
+  auditMode,
+  activeDateKey,
+  masterExcelFileName,
+  masterEmployeeCount,
+  isBatchImporting,
+  onBatchUploadPdfs,
+  onOpenDaySnapshot,
+  onDeleteDaySnapshot,
+  onSaveCurrentDay,
+  canSaveCurrentDay,
+  currentDayLabel,
+}: DailyMonthlyDashboardProps) {
+  const isMorning = auditMode === 'morning';
+  const batchInputRef = useRef<HTMLInputElement>(null);
+
+  const availableMonths = useMemo(() => {
+    const set = new Set(snapshots.map((s) => s.monthKey));
+    return Array.from(set).sort().reverse();
+  }, [snapshots]);
+
+  const [selectedMonth, setSelectedMonth] = useState<string>('all');
+  const [tableView, setTableView] = useState<TableViewMode>('summary');
+  const [personFilter, setPersonFilter] = useState<PersonFilter>('all');
+  const [typeFilter, setTypeFilter] = useState<string>('all');
+  const [positionFilter, setPositionFilter] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const monthSnapshots = useMemo(() => {
+    if (selectedMonth === 'all') return snapshots;
+    return snapshots.filter((s) => s.monthKey === selectedMonth);
+  }, [snapshots, selectedMonth]);
+
+  const rollups = useMemo(
+    () => computeMonthlyRollups(monthSnapshots),
+    [monthSnapshots]
+  );
+
+  // Employment type cumulative breakdown across the selected period
+  const typeSummary = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        type: string;
+        headcount: number;
+        onTimeDays: number;
+        lateCount: number;
+        absentDays: number;
+        totalSlots: number;
+      }
+    >();
+
+    for (const emp of rollups) {
+      const t = emp.employmentType || 'ไม่ระบุประเภท';
+      if (!map.has(t)) {
+        map.set(t, {
+          type: t,
+          headcount: 0,
+          onTimeDays: 0,
+          lateCount: 0,
+          absentDays: 0,
+          totalSlots: 0,
+        });
+      }
+      const g = map.get(t)!;
+      g.headcount++;
+      g.onTimeDays += emp.onTimeDays;
+      g.lateCount += emp.lateCount;
+      g.absentDays += getAbsentDays(emp);
+      g.totalSlots += emp.totalDaysTracked;
+    }
+
+    return Array.from(map.values()).sort((a, b) => b.headcount - a.headcount);
+  }, [rollups]);
+
+  const employmentTypes = useMemo(
+    () => typeSummary.map((t) => t.type),
+    [typeSummary]
+  );
+
+  const positionTitles = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rollups) {
+      if (typeFilter !== 'all' && r.employmentType !== typeFilter) continue;
+      set.add(r.positionTitle || 'ไม่ระบุตำแหน่ง');
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
+  }, [rollups, typeFilter]);
+
+  // Filter counts for person table
+  const filterCounts = useMemo(() => {
+    let hasLate = 0;
+    let hasAbsent = 0;
+    let perfect = 0;
+    for (const r of rollups) {
+      const absent = getAbsentDays(r);
+      if (r.lateCount > 0) hasLate++;
+      if (absent > 0) hasAbsent++;
+      if (r.lateCount === 0 && absent === 0 && r.onTimeDays > 0) perfect++;
+    }
+    return {
+      all: rollups.length,
+      hasLate,
+      hasAbsent,
+      perfect,
+    };
+  }, [rollups]);
+
+  const filteredRollups = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return rollups
+      .filter((r) => {
+        const absent = getAbsentDays(r);
+        if (personFilter === 'has_late' && r.lateCount === 0) return false;
+        if (personFilter === 'has_absent' && absent === 0) return false;
+        if (
+          personFilter === 'perfect' &&
+          (r.lateCount > 0 || absent > 0 || r.onTimeDays === 0)
+        ) {
+          return false;
+        }
+        if (typeFilter !== 'all' && r.employmentType !== typeFilter) return false;
+        if (
+          positionFilter !== 'all' &&
+          (r.positionTitle || 'ไม่ระบุตำแหน่ง') !== positionFilter
+        ) {
+          return false;
+        }
+        if (q) {
+          const hay =
+            `${r.fullName} ${r.positionTitle} ${r.employmentType}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (personFilter === 'has_late') {
+          return (
+            b.lateCount - a.lateCount ||
+            b.totalLateMinutes - a.totalLateMinutes ||
+            a.fullName.localeCompare(b.fullName, 'th')
+          );
+        }
+        if (personFilter === 'has_absent') {
+          return (
+            getAbsentDays(b) - getAbsentDays(a) ||
+            a.fullName.localeCompare(b.fullName, 'th')
+          );
+        }
+        return (
+          b.lateCount - a.lateCount ||
+          getAbsentDays(b) - getAbsentDays(a) ||
+          a.fullName.localeCompare(b.fullName, 'th')
+        );
+      });
+  }, [rollups, personFilter, typeFilter, positionFilter, searchQuery]);
+
+  const totals = useMemo(() => {
+    const days = monthSnapshots.length;
+    if (days === 0) {
+      return {
+        days: 0,
+        avgOnTimeRate: 0,
+        avgOnTimePerDay: 0,
+        totalLate: 0,
+        uniqueLatePeople: 0,
+        totalAbsent: 0,
+      };
+    }
+
+    let sumSlots = 0;
+    let sumOnTime = 0;
+    let totalLate = 0;
+    let totalAbsent = 0;
+
+    for (const d of monthSnapshots) {
+      sumSlots += d.totalExcel;
+      sumOnTime += d.onTime;
+      totalLate += d.late;
+      totalAbsent += d.incompleteScan + d.noScan + d.notInPdf;
+    }
+
+    return {
+      days,
+      avgOnTimeRate: sumSlots
+        ? Math.round((sumOnTime / sumSlots) * 1000) / 10
+        : 0,
+      avgOnTimePerDay: Math.round(sumOnTime / days),
+      totalLate,
+      uniqueLatePeople: filterCounts.hasLate,
+      totalAbsent,
+    };
+  }, [monthSnapshots, filterCounts.hasLate]);
+
+  const monthTitle =
+    selectedMonth === 'all'
+      ? availableMonths.length === 1
+        ? formatThaiMonthLabel(availableMonths[0])
+        : 'ทุกเดือนที่บันทึกไว้'
+      : formatThaiMonthLabel(selectedMonth);
+
+  return (
+    <div className="space-y-6">
+      {/* 1. Sky Blue + Mint + Pastel Yellow 3D Clay Hero Banner */}
+      <section className="relative overflow-hidden clay-hero text-white">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-16 -top-24 h-64 w-64 rounded-full bg-amber-200/35 blur-3xl"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute left-1/4 -bottom-28 h-64 w-64 rounded-full bg-emerald-200/30 blur-3xl"
+        />
+
+        <div className="relative px-6 py-6 lg:px-7 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
+          <div className="space-y-1.5 max-w-2xl">
+            <div className="text-xs font-medium text-sky-100 tracking-wide">
+              {isMorning
+                ? 'สรุปการเข้างานช่วงเช้ารายวันและสถิติสะสม'
+                : 'สรุปการปฏิบัติงานรายวันและสถิติสะสม'}
+            </div>
+            <h2 className="font-display text-2xl sm:text-[26px] font-semibold tracking-tight text-white leading-tight [text-wrap:balance]">
+              แดชบอร์ดปฏิบัติงานรายวันและสะสมรายเดือน
+            </h2>
+            <div className="flex items-center gap-2 flex-wrap text-xs text-sky-100/95 pt-0.5">
+              <span>รอบ {monthTitle}</span>
+              <span aria-hidden="true" className="text-white/35">
+                ·
+              </span>
+              <span className="font-mono tabular-nums text-amber-200 font-semibold">
+                บันทึกแล้ว {totals.days} วันทำการ
+              </span>
+              <span aria-hidden="true" className="text-white/35">
+                ·
+              </span>
+              <span>
+                บุคลากร{' '}
+                <strong className="font-mono font-semibold text-emerald-200 tabular-nums">
+                  {masterEmployeeCount}
+                </strong>{' '}
+                คน ({masterExcelFileName})
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 flex-wrap shrink-0">
+            {availableMonths.length > 1 && (
+              <select
+                aria-label="เลือกเดือนที่ต้องการดู"
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(e.target.value)}
+                className="px-3.5 py-2 text-xs bg-white/18 text-white border border-white/30 rounded-2xl focus:outline-none focus:ring-2 focus:ring-white/40"
+              >
+                <option value="all" className="text-slate-900">
+                  ทุกเดือน ({snapshots.length} วัน)
+                </option>
+                {availableMonths.map((m) => (
+                  <option key={m} value={m} className="text-slate-900">
+                    {formatThaiMonthLabel(m)}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <label
+              className={`clay-btn-yellow inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer select-none ${
+                isBatchImporting ? 'opacity-60 pointer-events-none' : ''
+              }`}
+            >
+              <input
+                ref={batchInputRef}
+                type="file"
+                accept=".pdf,application/pdf"
+                multiple
+                disabled={isBatchImporting}
+                className="sr-only"
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    onBatchUploadPdfs(e.target.files);
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <FolderUp className="w-4 h-4" />
+              <span>
+                {isBatchImporting
+                  ? 'กำลังนำเข้าไฟล์...'
+                  : 'นำเข้า PDF รายวัน'}
+              </span>
+            </label>
+
+            {canSaveCurrentDay && (
+              <button
+                type="button"
+                onClick={onSaveCurrentDay}
+                className="clay-btn-emerald inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                <span>บันทึกวัน {currentDayLabel}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={monthSnapshots.length === 0}
+              onClick={() =>
+                exportMonthlyReportToExcel(
+                  monthSnapshots,
+                  rollups,
+                  monthTitle,
+                  auditMode
+                )
+              }
+              className="clay-btn-white inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold disabled:opacity-40 whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>ส่งออก Excel</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 2. Puffy 4-Metric KPI Cards (Sky Blue + Light Green + Pastel Yellow) */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="clay-subcard px-5 py-4">
+          <div className="text-xs font-medium text-[#4A709B]">
+            วันทำการที่บันทึกไว้
+          </div>
+          <div className="mt-1.5 font-display text-3xl font-bold font-mono tabular-nums text-[#123866] tracking-tight">
+            {totals.days}{' '}
+            <span className="text-sm font-sans font-normal text-[#6C90B8]">
+              วัน
+            </span>
+          </div>
+          <div className="mt-1 text-[11px] text-[#5B81AA] truncate">
+            รอบ {monthTitle}
+          </div>
+        </div>
+
+        <div className="clay-mint-card px-5 py-4">
+          <div className="text-xs font-medium text-emerald-800/90">
+            อัตราเข้างานทันเวลาเฉลี่ย
+          </div>
+          <div className="mt-1.5 font-display text-3xl font-bold font-mono tabular-nums text-emerald-700 tracking-tight">
+            {totals.avgOnTimeRate}%
+          </div>
+          <div className="mt-1 text-[11px] text-emerald-800/80 font-mono tabular-nums">
+            เฉลี่ย {totals.avgOnTimePerDay} คน/วัน
+          </div>
+        </div>
+
+        <div className="clay-yellow-card px-5 py-4">
+          <div className="text-xs font-medium text-amber-900/90">
+            มาสายสะสมทั้งหมด
+          </div>
+          <div className="mt-1.5 font-display text-3xl font-bold font-mono tabular-nums text-amber-800 tracking-tight">
+            {totals.totalLate}{' '}
+            <span className="text-sm font-sans font-normal text-amber-800/75">
+              ครั้ง
+            </span>
+          </div>
+          <div className="mt-1 text-[11px] text-amber-900/80">
+            จำนวนบุคลากรที่เคยสาย {totals.uniqueLatePeople} คน
+          </div>
+        </div>
+
+        <div className="clay-subcard px-5 py-4">
+          <div className="text-xs font-medium text-[#4A709B]">
+            ไม่มา / ไม่พบสแกนสะสม
+          </div>
+          <div className="mt-1.5 font-display text-3xl font-bold font-mono tabular-nums text-rose-600 tracking-tight">
+            {totals.totalAbsent}{' '}
+            <span className="text-sm font-sans font-normal text-[#6C90B8]">
+              ครั้ง
+            </span>
+          </div>
+          <div className="mt-1 text-[11px] text-[#5B81AA]">
+            รวมช่องว่าง · ไม่มีเช้า · ไม่มีใน PDF
+          </div>
+        </div>
+      </section>
+
+      {/* 3. Summary by Employment Type (Click any group to filter the individual table below) */}
+      {typeSummary.length > 0 && (
+        <section className="clay-card p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
+            <div>
+              <h3 className="font-display text-sm font-semibold text-[#123866] flex items-center gap-2">
+                <Users className="w-4 h-4 text-[#237CF0]" />
+                <span>สรุปสะสมแยกตามประเภทบุคลากร ({typeSummary.length} กลุ่ม)</span>
+              </h3>
+              <p className="text-[11px] text-[#557DA8] mt-0.5">
+                คลิกเลือกกลุ่มประเภทด้านล่างเพื่อกรองดูรายชื่อ-สกุลและตำแหน่งในตารางด้านล่างได้ทันที
+              </p>
+            </div>
+            {typeFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTypeFilter('all');
+                  setPositionFilter('all');
+                }}
+                className="text-xs font-semibold text-[#1D6EE2] hover:underline self-start sm:self-auto whitespace-nowrap"
+              >
+                แสดงทุกประเภท
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+            {typeSummary.map((g) => {
+              const isSelected = typeFilter === g.type;
+              const onTimePct =
+                g.totalSlots > 0
+                  ? Math.round((g.onTimeDays / g.totalSlots) * 100)
+                  : 0;
+              return (
+                <button
+                  key={g.type}
+                  type="button"
+                  onClick={() => {
+                    const nextType = isSelected ? 'all' : g.type;
+                    setTypeFilter(nextType);
+                    setPositionFilter('all');
+                  }}
+                  className={`text-left p-4 ${
+                    isSelected ? 'clay-subcard-active' : 'clay-subcard'
+                  }`}
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="font-display text-sm font-semibold text-[#123866] truncate">
+                      {g.type}
+                    </span>
+                    <span className="text-xs text-[#547CA8] shrink-0">
+                      <strong className="font-mono text-sm font-semibold text-[#123866] tabular-nums">
+                        {g.headcount}
+                      </strong>{' '}
+                      คน
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5 mt-3 pt-3 border-t border-sky-100 text-xs">
+                    <div className="rounded-xl bg-[#E7FCEB]/90 px-2 py-1.5">
+                      <div className="text-[10px] text-emerald-800/85">ทันเวลา</div>
+                      <div className="font-mono font-semibold text-emerald-700 tabular-nums mt-0.5">
+                        {g.onTimeDays}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-[#FEF7CA]/90 px-2 py-1.5">
+                      <div className="text-[10px] text-amber-900/85">มาสาย</div>
+                      <div
+                        className={`font-mono font-semibold tabular-nums mt-0.5 ${
+                          g.lateCount > 0 ? 'text-amber-800' : 'text-amber-700/40'
+                        }`}
+                      >
+                        {g.lateCount}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-[#EDF5FF]/90 px-2 py-1.5">
+                      <div className="text-[10px] text-[#4C7098]">ไม่มา</div>
+                      <div
+                        className={`font-mono font-semibold tabular-nums mt-0.5 ${
+                          g.absentDays > 0 ? 'text-rose-600' : 'text-[#89A8C9]'
+                        }`}
+                      >
+                        {g.absentDays}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <div className="h-1.5 flex-1 bg-sky-100 rounded-full overflow-hidden">
+                      <div
+                        style={{ width: `${onTimePct}%` }}
+                        className="h-full bg-emerald-500 rounded-full"
+                      />
+                    </div>
+                    <span className="font-mono text-[10px] text-[#557DA8] tabular-nums">
+                      {onTimePct}%
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* 4. Simplified Daily Overview Table (One clear row per day) */}
+      <section className="clay-card overflow-hidden">
+        <div className="px-5 py-4 border-b border-sky-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h3 className="font-display text-sm font-semibold text-[#123866] flex items-center gap-2">
+              <CalendarDays className="w-4 h-4 text-[#237CF0]" />
+              <span>สรุปยอดแยกตามรายวัน ({monthSnapshots.length} วัน)</span>
+            </h3>
+            <p className="text-[11px] text-[#557DA8] mt-0.5">
+              กด “เปิดดูวันนั้น” เพื่อดูรายชื่อผู้มาสายและสรุปแยกตามประเภท/ตำแหน่งของวันนั้น หรือโหลด Excel เฉพาะวัน
+            </p>
+          </div>
+        </div>
+
+        {monthSnapshots.length === 0 ? (
+          <div className="p-10 text-center text-xs text-[#557DA8]">
+            ยังไม่มีข้อมูลวันที่บันทึกไว้ กรุณากดปุ่ม &ldquo;นำเข้า PDF รายวัน&rdquo; ด้านบนเพื่อเริ่มเก็บสถิติ
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="clay-table-head border-b border-sky-200/70 text-[11px] text-[#476F9C] font-semibold">
+                  <th className="py-3 pl-5 pr-3 w-36">วันที่</th>
+                  <th className="py-3 px-3 min-w-[200px]">สัดส่วนการเข้างาน</th>
+                  <th className="py-3 px-3 text-right">ทั้งหมด</th>
+                  <th className="py-3 px-3 text-right text-emerald-700">
+                    มาทันเวลา
+                  </th>
+                  <th className="py-3 px-3 text-right text-amber-700">มาสาย</th>
+                  <th className="py-3 px-3 text-right text-rose-700">
+                    ไม่มา/ไม่พบสแกน
+                  </th>
+                  <th className="py-3 pl-3 pr-5 text-right w-60">จัดการ</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {monthSnapshots.map((day) => {
+                  const total = Math.max(day.totalExcel, 1);
+                  const absent = day.incompleteScan + day.noScan + day.notInPdf;
+                  const wOnTime = (day.onTime / total) * 100;
+                  const wLate = (day.late / total) * 100;
+                  const wAbsent = (absent / total) * 100;
+                  const isCurrent = day.dateKey === activeDateKey;
+
+                  return (
+                    <tr
+                      key={day.dateKey}
+                      className={`transition-colors hover:bg-sky-50/40 ${
+                        isCurrent ? 'bg-slate-50/70' : ''
+                      }`}
+                    >
+                      <td className="py-3.5 pl-5 pr-3">
+                        <div className="font-mono font-semibold text-slate-900 tabular-nums">
+                          {day.thaiDateLabel}
+                        </div>
+                        <div
+                          className="text-[11px] text-slate-400 truncate max-w-[140px] mt-0.5"
+                          title={day.pdfFileName}
+                        >
+                          {day.pdfFileName}
+                        </div>
+                      </td>
+
+                      <td className="py-3.5 px-3">
+                        <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden flex">
+                          <div
+                            style={{ width: `${wOnTime}%` }}
+                            className="bg-emerald-500"
+                            title={`มาทันเวลา ${day.onTime} คน`}
+                          />
+                          <div
+                            style={{ width: `${wLate}%` }}
+                            className="bg-amber-500"
+                            title={`มาสาย ${day.late} คน`}
+                          />
+                          <div
+                            style={{ width: `${wAbsent}%` }}
+                            className="bg-rose-300"
+                            title={`ไม่มา/ไม่พบสแกน ${absent} คน`}
+                          />
+                        </div>
+                        <div className="mt-1 text-[11px] text-slate-500 font-mono tabular-nums">
+                          ทันเวลา {Math.round(wOnTime)}% ({day.onTime}/{day.totalExcel} คน)
+                        </div>
+                      </td>
+
+                      <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-700 font-medium">
+                        {day.totalExcel}
+                      </td>
+                      <td className="py-3.5 px-3 text-right font-mono tabular-nums text-emerald-700 font-semibold">
+                        {day.onTime}
+                      </td>
+                      <td
+                        className={`py-3.5 px-3 text-right font-mono tabular-nums font-semibold ${
+                          day.late > 0 ? 'text-amber-700' : 'text-slate-300'
+                        }`}
+                      >
+                        {day.late}
+                      </td>
+                      <td
+                        className={`py-3.5 px-3 text-right font-mono tabular-nums font-semibold ${
+                          absent > 0 ? 'text-rose-700' : 'text-slate-300'
+                        }`}
+                      >
+                        {absent}
+                      </td>
+
+                      <td className="py-3.5 pl-3 pr-5 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onOpenDaySnapshot(day)}
+                            className="clay-btn-soft inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold whitespace-nowrap"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>เปิดดูวันนั้น</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              exportSingleDaySnapshotToExcel(day, auditMode)
+                            }
+                            title={`ดาวน์โหลด Excel เฉพาะวันที่ ${day.thaiDateLabel}`}
+                            className="clay-btn-emerald inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold whitespace-nowrap"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Excel วันนี้</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`ลบข้อมูลวันที่ ${day.thaiDateLabel}`}
+                            onClick={() => onDeleteDaySnapshot(day.dateKey)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* 5. Individual Cumulative Table & Daily Matrix (Focused on ชื่อ-สกุล · ประเภท · ตำแหน่ง — NO Position ID) */}
+      {monthSnapshots.length > 0 && (
+        <section className="clay-card overflow-hidden">
+          <div className="p-4 lg:px-5 border-b border-sky-100 space-y-3">
+            {/* Top Toolbar Row: Title + View Switch */}
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-[#123866]">
+                  รายชื่อและสถิติสะสมรายบุคคล ({filteredRollups.length} คน)
+                </h3>
+                <p className="text-[11px] text-[#557DA8] mt-0.5">
+                  แสดงชื่อ-สกุล ประเภทบุคลากร ตำแหน่งงาน พร้อมจำนวนวันมาทันเวลา มาสาย และไม่มา/ไม่พบสแกน
+                </p>
+              </div>
+
+              <div className="inline-flex items-center gap-1 p-1 clay-track self-start sm:self-auto shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setTableView('summary')}
+                  className={`px-3 py-1.5 text-xs font-medium transition-all whitespace-nowrap ${
+                    tableView === 'summary'
+                      ? 'clay-tab-active font-semibold'
+                      : 'text-[#426A99] hover:text-[#154A9B]'
+                  }`}
+                >
+                  สรุปสะสมรายบุคคล
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTableView('matrix')}
+                  className={`px-3 py-1.5 text-xs font-medium transition-all whitespace-nowrap ${
+                    tableView === 'matrix'
+                      ? 'clay-tab-active font-semibold'
+                      : 'text-[#426A99] hover:text-[#154A9B]'
+                  }`}
+                >
+                  ตารางเทียบรายวัน ({monthSnapshots.length} วัน)
+                </button>
+              </div>
+            </div>
+
+            {/* Second Toolbar Row: Status Filter + Search + Type & Position Filters */}
+            <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2.5">
+              <div className="flex items-center gap-1 p-1 clay-track overflow-x-auto">
+                {(
+                  [
+                    { id: 'all', label: `ทั้งหมด (${filterCounts.all})` },
+                    {
+                      id: 'has_late',
+                      label: `เคยมาสาย (${filterCounts.hasLate})`,
+                    },
+                    {
+                      id: 'has_absent',
+                      label: `เคยไม่มา/ไม่พบสแกน (${filterCounts.hasAbsent})`,
+                    },
+                    {
+                      id: 'perfect',
+                      label: `มาทันเวลาทุกวัน (${filterCounts.perfect})`,
+                    },
+                  ] as Array<{ id: PersonFilter; label: string }>
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setPersonFilter(tab.id)}
+                    className={`px-2.5 py-1.5 text-xs font-medium transition-all whitespace-nowrap ${
+                      personFilter === tab.id
+                        ? 'clay-tab-active font-semibold'
+                        : 'text-[#426A99] hover:text-[#154A9B]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <div className="relative sm:w-56">
+                  <Search className="w-4 h-4 text-[#5883B3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="ค้นหาชื่อ-สกุล หรือ ตำแหน่ง..."
+                    className="clay-input w-full pl-9 pr-3 py-2 text-xs placeholder:text-[#7A9EC4]"
+                  />
+                </div>
+
+                <select
+                  aria-label="กรองประเภทบุคลากร"
+                  value={typeFilter}
+                  onChange={(e) => {
+                    setTypeFilter(e.target.value);
+                    setPositionFilter('all');
+                  }}
+                  className="clay-input px-3 py-2 text-xs"
+                >
+                  <option value="all">ประเภท: ทั้งหมด</option>
+                  {employmentTypes.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="กรองตำแหน่งงาน"
+                  value={positionFilter}
+                  onChange={(e) => setPositionFilter(e.target.value)}
+                  className="clay-input px-3 py-2 text-xs max-w-[220px]"
+                >
+                  <option value="all">ตำแหน่ง: ทั้งหมด</option>
+                  {positionTitles.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            {filteredRollups.length === 0 ? (
+              <div className="p-10 text-center text-xs text-[#557DA8]">
+                ไม่พบรายชื่อบุคลากรตามเงื่อนไขที่เลือก
+              </div>
+            ) : tableView === 'summary' ? (
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="clay-table-head border-b border-sky-200/70 text-[11px] text-[#476F9C] font-semibold">
+                    <th className="py-3 pl-5 pr-2 w-10 text-right font-mono">#</th>
+                    <th className="py-3 px-3 min-w-[200px]">ชื่อ-สกุล</th>
+                    <th className="py-3 px-3 min-w-[125px]">ประเภท</th>
+                    <th className="py-3 px-3 min-w-[200px]">ตำแหน่ง</th>
+                    <th className="py-3 px-3 text-right text-emerald-700 whitespace-nowrap">
+                      มาทันเวลา (วัน)
+                    </th>
+                    <th className="py-3 px-3 text-right text-amber-700 whitespace-nowrap">
+                      มาสาย (ครั้ง / นาที)
+                    </th>
+                    <th className="py-3 px-3 text-right text-rose-700 whitespace-nowrap">
+                      ไม่มา/ไม่พบสแกน (วัน)
+                    </th>
+                    <th className="py-3 pl-3 pr-5 text-right w-32 whitespace-nowrap">
+                      สัดส่วนทันเวลา
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredRollups.map((emp, idx) => {
+                    const absentDays = getAbsentDays(emp);
+                    const pctOnTime =
+                      emp.totalDaysTracked > 0
+                        ? Math.round((emp.onTimeDays / emp.totalDaysTracked) * 100)
+                        : 0;
+
+                    return (
+                      <tr
+                        key={emp.key}
+                        className="transition-colors hover:bg-sky-50/40"
+                      >
+                        <td className="py-3 pl-5 pr-2 text-right font-mono text-slate-400 tabular-nums">
+                          {idx + 1}
+                        </td>
+                        <td className="py-3 px-3 text-[13px] font-medium text-slate-900">
+                          {emp.fullName}
+                        </td>
+                        <td className="py-3 px-3 text-xs text-slate-700 whitespace-nowrap">
+                          {emp.employmentType}
+                        </td>
+                        <td className="py-3 px-3 text-xs text-slate-600">
+                          {emp.positionTitle || 'ไม่ระบุตำแหน่ง'}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-700 font-semibold">
+                          {emp.onTimeDays}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          {emp.lateCount > 0 ? (
+                            <span className="text-amber-700 font-semibold">
+                              {emp.lateCount} ครั้ง{' '}
+                              <span className="text-slate-500 font-normal">
+                                ({emp.totalLateMinutes} น.)
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-slate-300">0</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          {absentDays > 0 ? (
+                            <span className="text-rose-700 font-semibold">
+                              {absentDays}
+                              {emp.explainedNoScanCount > 0 && (
+                                <span className="text-slate-500 font-normal font-sans ml-1">
+                                  (แจ้งเหตุผล {emp.explainedNoScanCount})
+                                </span>
+                              )}
+                            </span>
+                          ) : (
+                            <span className="text-slate-300">0</span>
+                          )}
+                        </td>
+                        <td className="py-3 pl-3 pr-5">
+                          <div className="flex items-center justify-end gap-2">
+                            <div className="h-1.5 w-14 bg-slate-100 rounded-full overflow-hidden">
+                              <div
+                                style={{ width: `${pctOnTime}%` }}
+                                className="h-full bg-emerald-500 rounded-full"
+                              />
+                            </div>
+                            <span className="font-mono text-[11px] text-slate-600 tabular-nums w-8 text-right">
+                              {pctOnTime}%
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            ) : (
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="clay-table-head border-b border-sky-100 text-[11px] text-[#3B5F88] font-semibold">
+                    <th className="py-3 pl-5 pr-3 sticky left-0 bg-[#EBF5FF] z-10 min-w-[220px] border-r border-sky-100">
+                      ชื่อ-สกุล / ตำแหน่ง · ประเภท
+                    </th>
+                    {monthSnapshots.map((day) => (
+                      <th
+                        key={day.dateKey}
+                        className="py-3 px-3 text-center font-mono tabular-nums whitespace-nowrap min-w-[84px]"
+                      >
+                        {day.thaiDateLabel.slice(0, 5)}
+                      </th>
+                    ))}
+                    <th className="py-3 pl-3 pr-5 text-right whitespace-nowrap">
+                      สรุปมาสาย
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-sky-100/70">
+                  {filteredRollups.map((emp) => (
+                    <tr
+                      key={emp.key}
+                      className="transition-colors hover:bg-sky-50/50"
+                    >
+                      <td className="py-2.5 pl-5 pr-3 sticky left-0 bg-white/95 z-10 border-r border-sky-100/70">
+                        <div className="text-[13px] font-medium text-[#143254] truncate max-w-[230px]">
+                          {emp.fullName}
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate max-w-[230px] mt-0.5">
+                          {emp.positionTitle || 'ไม่ระบุตำแหน่ง'} ·{' '}
+                          {emp.employmentType}
+                        </div>
+                      </td>
+                      {monthSnapshots.map((day) => {
+                        const cell = emp.dailyMap[day.dateKey];
+                        return (
+                          <td
+                            key={day.dateKey}
+                            className="py-2.5 px-3 text-center whitespace-nowrap"
+                          >
+                            {cell ? renderMatrixCell(cell, auditMode) : '—'}
+                          </td>
+                        );
+                      })}
+                      <td className="py-2.5 pl-3 pr-5 text-right font-mono tabular-nums whitespace-nowrap">
+                        {emp.lateCount > 0 ? (
+                          <span className="text-amber-700 font-semibold">
+                            {emp.lateCount} ครั้ง ({emp.totalLateMinutes} น.)
+                          </span>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
