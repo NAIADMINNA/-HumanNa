@@ -1,25 +1,28 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  CalendarDays,
-  CheckCircle2,
-  FileDown,
-  FolderUp,
-  Menu,
-  Table2,
-  Upload,
-} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Lock, Menu, Table2, Unlock, Upload } from 'lucide-react';
 import type {
   AttendanceRules,
   ExcelEmployee,
+  MatchedAttendanceRecord,
+  MorningRuleSlot,
   PdfEmployee,
   PdfParseResult,
 } from './types/attendance';
 import { parseExcelBuffer } from './utils/excelParser';
 import { parseAttendancePdf } from './utils/pdfParser';
 import { normalizeThaiName } from './utils/thaiPdfDecoder';
-import { DEFAULT_RULES, matchAttendanceData } from './utils/matcher';
+import {
+  DEFAULT_RULES,
+  buildRulesForMorningSlot,
+  getMorningSlotMeta,
+  loadSavedRules,
+  matchAttendanceData,
+  normalizeAttendanceRules,
+  saveRulesToStorage,
+} from './utils/matcher';
 import {
   buildDailyMorningBriefingText,
+  buildDualDailyMorningBriefingText,
   exportAttendanceToCsv,
   exportAttendanceToExcel,
 } from './utils/exporter';
@@ -71,6 +74,26 @@ import { SetupAndRulesPanel } from './components/SetupAndRulesPanel';
 import { SystemBlueprintPanel } from './components/SystemBlueprintPanel';
 import { DriveConfirmModal } from './components/DriveConfirmModal';
 import { GoogleDriveSyncCard } from './components/GoogleDriveSyncCard';
+import { AuditDateNavigator } from './components/AuditDateNavigator';
+import { BatchLeaveModal } from './components/BatchLeaveModal';
+import { AdminPinModal } from './components/AdminPinModal';
+import {
+  ExecutivePrintReportModal,
+  type ExecutivePrintReportPayload,
+} from './components/ExecutivePrintReportModal';
+import {
+  hashAdminPin,
+  loadAdminPinConfig,
+  loadLateAlertConfig,
+  loadPublicHolidays,
+  saveAdminPinConfig,
+  saveLateAlertConfig,
+  savePublicHolidays,
+  verifyAdminPin,
+  type AdminPinConfig,
+  type LateAlertConfig,
+  type PublicHoliday,
+} from './utils/adminSettings';
 
 const SAMPLE_EXCEL_URL = `${import.meta.env.BASE_URL}assets/aistudio/______00_120a7d02.csv`;
 const SAMPLE_PDF_URL = `${import.meta.env.BASE_URL}assets/aistudio/013_30.11.2569_5afd1878.pdf`;
@@ -143,7 +166,7 @@ export default function App() {
   const [activeView, setActiveView] = useState<AppView>('audit');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [copiedBriefing, setCopiedBriefing] = useState(false);
-  const quickMultiPdfRef = useRef<HTMLInputElement>(null);
+  const [copiedDualBriefing, setCopiedDualBriefing] = useState(false);
 
   const [excelEmployees, setExcelEmployees] = useState<ExcelEmployee[]>([]);
   const [excelBuffer, setExcelBuffer] = useState<ArrayBuffer | null>(null);
@@ -158,7 +181,7 @@ export default function App() {
   const [pdfFileName, setPdfFileName] = useState('013_30.11.2569.pdf');
 
   const [selectedDate, setSelectedDate] = useState('');
-  const [rules, setRules] = useState<AttendanceRules>(DEFAULT_RULES);
+  const [rules, setRules] = useState<AttendanceRules>(() => loadSavedRules());
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 
   const [confirmedIds, setConfirmedIds] = useState<Record<string, string>>({});
@@ -167,6 +190,30 @@ export default function App() {
   const [dailySnapshots, setDailySnapshots] = useState<DailyAuditSnapshot[]>(() =>
     loadDailyArchive()
   );
+
+  // Feature 2: Public Holidays, Feature 4: Monthly Late Alerts, Feature 5: Admin PIN Lock
+  const [holidays, setHolidays] = useState<PublicHoliday[]>(() =>
+    loadPublicHolidays()
+  );
+  const [lateAlertConfig, setLateAlertConfig] = useState<LateAlertConfig>(() =>
+    loadLateAlertConfig()
+  );
+  const [adminPinConfig, setAdminPinConfig] = useState<AdminPinConfig>(() =>
+    loadAdminPinConfig()
+  );
+  const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pendingProtectedAction, setPendingProtectedAction] = useState<
+    (() => void) | null
+  >(null);
+
+  // Feature 1: Multi-day leave modal, Feature 3: Print-ready A4 Report modal
+  const [batchLeaveTarget, setBatchLeaveTarget] =
+    useState<MatchedAttendanceRecord | null>(null);
+  const [printReportPayload, setPrintReportPayload] =
+    useState<ExecutivePrintReportPayload | null>(null);
+
+  const isAdminLocked = adminPinConfig.enabled && !isAdminUnlocked;
 
   // Google Drive Auth & Sync State (OAuth access token kept strictly in memory)
   const [driveUser, setDriveUser] = useState<User | null>(null);
@@ -216,6 +263,61 @@ export default function App() {
     window.setTimeout(() => {
       setToastMessage((prev) => (prev === msg ? null : prev));
     }, 3600);
+  }, []);
+
+  useEffect(() => {
+    saveRulesToStorage(rules);
+  }, [rules]);
+
+  useEffect(() => {
+    savePublicHolidays(holidays);
+  }, [holidays]);
+
+  useEffect(() => {
+    saveLateAlertConfig(lateAlertConfig);
+  }, [lateAlertConfig]);
+
+  useEffect(() => {
+    saveAdminPinConfig(adminPinConfig);
+  }, [adminPinConfig]);
+
+  const requestAdminUnlock = useCallback((afterUnlock?: () => void) => {
+    setPendingProtectedAction(() => afterUnlock ?? null);
+    setPinModalOpen(true);
+  }, []);
+
+  const handleSetAdminPin = useCallback(
+    async (pin: string) => {
+      const pinHash = await hashAdminPin(pin);
+      setAdminPinConfig({ enabled: true, pinHash });
+      setIsAdminUnlocked(true);
+      showToast('ตั้งรหัส Admin PIN เรียบร้อยแล้ว');
+    },
+    [showToast]
+  );
+
+  const handleDisableAdminPin = useCallback(() => {
+    setAdminPinConfig({ enabled: false, pinHash: '' });
+    setIsAdminUnlocked(false);
+    showToast('ปิดการใช้งานโหมดล็อกสิทธิ์แอดมินแล้ว');
+  }, [showToast]);
+
+  const handleLockAdmin = useCallback(() => {
+    setIsAdminUnlocked(false);
+    showToast('ล็อกสิทธิ์แอดมินเรียบร้อยแล้ว');
+  }, [showToast]);
+
+  const handleUpdateRules = useCallback((next: AttendanceRules) => {
+    setRules(normalizeAttendanceRules(next));
+  }, []);
+
+  const handleSelectMorningSlot = useCallback((slot: MorningRuleSlot) => {
+    setRules((prev) =>
+      normalizeAttendanceRules({
+        ...prev,
+        activeMorningSlot: slot,
+      })
+    );
   }, []);
 
   const loadSampleFiles = useCallback(async () => {
@@ -344,10 +446,11 @@ export default function App() {
       });
 
       if (sheetSync) {
+        const dualTag = `ครบ 2 รูปแบบ ${rules.morningStartPrimary} & ${rules.morningStartSecondary} น.`;
         details.push(
           activeDriveSheet
-            ? `อัปเดตข้อมูลลง Google Sheets: ${activeDriveSheet.name} (${sheetSync.summaryLabel})`
-            : `สร้าง Google Sheets แทน Excel: ${DEFAULT_SHEET_TITLE} (${sheetSync.summaryLabel})`
+            ? `อัปเดตข้อมูลลง Google Sheets: ${activeDriveSheet.name} (${sheetSync.summaryLabel} · ${dualTag})`
+            : `สร้าง Google Sheets แทน Excel: ${DEFAULT_SHEET_TITLE} (${sheetSync.summaryLabel} · ${dualTag})`
         );
       }
 
@@ -408,6 +511,7 @@ export default function App() {
                 spreadsheetTitle: existingSheet?.name || DEFAULT_SHEET_TITLE,
                 roster: sheetSync.roster,
                 snapshots: sheetSync.snapshots,
+                rules,
                 includeDailyTabsForDateKeys:
                   sheetSync.includeDailyTabsForDateKeys,
               });
@@ -425,11 +529,11 @@ export default function App() {
             const folderLabel = refreshed.folder.name || activeFolderLabel;
             if (sheetTitleSaved && driveItems.length > 0) {
               showToast(
-                `เก็บไฟล์ ${driveItems.length} รายการลง Drive "${folderLabel}" และบันทึกข้อมูลลง Google Sheets "${sheetTitleSaved}" สำเร็จแล้ว`
+                `เก็บไฟล์ ${driveItems.length} รายการลง Drive "${folderLabel}" และบันทึกข้อมูล 2 รูปแบบลง Google Sheets "${sheetTitleSaved}" สำเร็จแล้ว`
               );
             } else if (sheetTitleSaved) {
               showToast(
-                `บันทึกข้อมูลลง Google Sheets "${sheetTitleSaved}" ในโฟลเดอร์ "${folderLabel}" สำเร็จแล้ว`
+                `บันทึกข้อมูล 2 รูปแบบลง Google Sheets "${sheetTitleSaved}" ในโฟลเดอร์ "${folderLabel}" สำเร็จแล้ว`
               );
             } else {
               showToast(
@@ -454,6 +558,7 @@ export default function App() {
       driveFiles,
       driveFolderName,
       handleDriveError,
+      rules,
       showToast,
       targetDriveFolderId,
     ]
@@ -1265,17 +1370,49 @@ export default function App() {
     }
   }, [pdfBuffer, pdfResult, showToast]);
 
-  const matchResult = useMemo(() => {
+  const primaryRules = useMemo(
+    () => buildRulesForMorningSlot(rules, 'primary'),
+    [rules]
+  );
+
+  const secondaryRules = useMemo(
+    () => buildRulesForMorningSlot(rules, 'secondary'),
+    [rules]
+  );
+
+  const activeSlotMeta = useMemo(
+    () => getMorningSlotMeta(rules, rules.activeMorningSlot),
+    [rules]
+  );
+
+  const primaryMatchResult = useMemo(() => {
     if (!pdfResult || excelEmployees.length === 0) return null;
     return matchAttendanceData(
       excelEmployees,
       pdfResult,
       selectedDate,
-      rules,
+      primaryRules,
       confirmedIds,
       remarks
     );
-  }, [excelEmployees, pdfResult, selectedDate, rules, confirmedIds, remarks]);
+  }, [excelEmployees, pdfResult, selectedDate, primaryRules, confirmedIds, remarks]);
+
+  const secondaryMatchResult = useMemo(() => {
+    if (!pdfResult || excelEmployees.length === 0) return null;
+    return matchAttendanceData(
+      excelEmployees,
+      pdfResult,
+      selectedDate,
+      secondaryRules,
+      confirmedIds,
+      remarks
+    );
+  }, [excelEmployees, pdfResult, selectedDate, secondaryRules, confirmedIds, remarks]);
+
+  const matchResult =
+    rules.activeMorningSlot === 'secondary'
+      ? secondaryMatchResult
+      : primaryMatchResult;
 
   const activeDateInfo = useMemo(
     () => (selectedDate ? normalizeDateKey(selectedDate) : null),
@@ -1345,10 +1482,17 @@ export default function App() {
 
   const handleDeleteDaySnapshot = useCallback(
     (dateKey: string) => {
-      setDailySnapshots((prev) => deleteDailySnapshot(prev, dateKey));
-      showToast('ลบข้อมูลวันที่เลือกออกจากคลังประวัติแล้ว');
+      const performDelete = () => {
+        setDailySnapshots((prev) => deleteDailySnapshot(prev, dateKey));
+        showToast('ลบข้อมูลวันที่เลือกออกจากคลังประวัติแล้ว');
+      };
+      if (isAdminLocked) {
+        requestAdminUnlock(performDelete);
+        return;
+      }
+      performDelete();
     },
-    [showToast]
+    [isAdminLocked, requestAdminUnlock, showToast]
   );
 
   const employmentTypes = useMemo(() => {
@@ -1385,18 +1529,80 @@ export default function App() {
     }
   }, [matchResult, showToast]);
 
-  const handleUpdateRemark = useCallback((recordKey: string, remark: string) => {
-    setRemarks((prev) => ({ ...prev, [recordKey]: remark }));
-  }, []);
+  const handleUpdateRemark = useCallback(
+    (recordKey: string, remark: string) => {
+      setRemarks((prev) => ({ ...prev, [recordKey]: remark }));
+      // Keep saved snapshot in sync for the currently active date
+      if (activeDateInfo?.dateKey) {
+        setDailySnapshots((prev) => {
+          let changed = false;
+          const next = prev.map((snap) => {
+            if (snap.dateKey !== activeDateInfo.dateKey) return snap;
+            const hasRec = snap.records.some((r) => r.key === recordKey);
+            if (!hasRec) return snap;
+            changed = true;
+            return {
+              ...snap,
+              records: snap.records.map((r) =>
+                r.key === recordKey ? { ...r, remark } : r
+              ),
+            };
+          });
+          if (changed) saveDailyArchive(next);
+          return changed ? next : prev;
+        });
+      }
+    },
+    [activeDateInfo]
+  );
 
-  // Always re-evaluate saved daily snapshots against the active rules and current master roster
-  const evaluatedDailySnapshots = useMemo(
+  const handleApplyBatchLeave = useCallback(
+    (employeeKey: string, dateKeys: string[], remark: string) => {
+      const targetSet = new Set(dateKeys);
+      setDailySnapshots((prev) => {
+        const next = prev.map((snap) => {
+          if (!targetSet.has(snap.dateKey)) return snap;
+          return {
+            ...snap,
+            records: snap.records.map((r) =>
+              r.key === employeeKey ? { ...r, remark } : r
+            ),
+          };
+        });
+        saveDailyArchive(next);
+        return next;
+      });
+      if (activeDateInfo?.dateKey && targetSet.has(activeDateInfo.dateKey)) {
+        setRemarks((prev) => ({ ...prev, [employeeKey]: remark }));
+      }
+      showToast(
+        `บันทึกเหตุผล "${remark}" ให้ครบทั้ง ${dateKeys.length} วันเรียบร้อยแล้ว`
+      );
+    },
+    [activeDateInfo, showToast]
+  );
+
+  // Always re-evaluate saved daily snapshots against BOTH admin morning start times and current master roster
+  const primaryDailySnapshots = useMemo(
     () =>
       dailySnapshots.map((snap) =>
-        reevaluateDailySnapshot(snap, rules, excelEmployees)
+        reevaluateDailySnapshot(snap, primaryRules, excelEmployees)
       ),
-    [dailySnapshots, rules, excelEmployees]
+    [dailySnapshots, primaryRules, excelEmployees]
   );
+
+  const secondaryDailySnapshots = useMemo(
+    () =>
+      dailySnapshots.map((snap) =>
+        reevaluateDailySnapshot(snap, secondaryRules, excelEmployees)
+      ),
+    [dailySnapshots, secondaryRules, excelEmployees]
+  );
+
+  const evaluatedDailySnapshots =
+    rules.activeMorningSlot === 'secondary'
+      ? secondaryDailySnapshots
+      : primaryDailySnapshots;
 
   // Build unified separated daily tabs from both the loaded PDF dates and re-evaluated daily snapshots
   const separatedDailyTabs = useMemo(() => {
@@ -1482,12 +1688,44 @@ export default function App() {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedBriefing(true);
-      showToast(`คัดลอกสรุปแจ้งรับทราบประจำวันที่ ${dateLabel} แล้ว`);
+      showToast(
+        `คัดลอกสรุปประจำวันที่ ${dateLabel} (${activeSlotMeta.label} ${activeSlotMeta.time} น.) แล้ว`
+      );
       window.setTimeout(() => setCopiedBriefing(false), 2400);
     } catch {
       showToast('ไม่สามารถคัดลอกอัตโนมัติได้ กรุณาลองใหม่อีกครั้ง');
     }
-  }, [activeDateInfo, matchResult, rules, selectedDate, showToast]);
+  }, [activeDateInfo, activeSlotMeta, matchResult, rules, selectedDate, showToast]);
+
+  const handleCopyDualBriefing = useCallback(async () => {
+    if (!primaryMatchResult || !secondaryMatchResult) return;
+    const dateLabel = activeDateInfo?.thaiDateLabel || selectedDate;
+    const text = buildDualDailyMorningBriefingText(
+      primaryMatchResult.records,
+      primaryMatchResult.summary,
+      secondaryMatchResult.records,
+      secondaryMatchResult.summary,
+      dateLabel,
+      rules
+    );
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedDualBriefing(true);
+      showToast(
+        `คัดลอกรายงานสรุปครบทั้ง 2 รูปแบบ (${rules.morningStartPrimary} & ${rules.morningStartSecondary} น.) แล้ว`
+      );
+      window.setTimeout(() => setCopiedDualBriefing(false), 2400);
+    } catch {
+      showToast('ไม่สามารถคัดลอกอัตโนมัติได้ กรุณาลองใหม่อีกครั้ง');
+    }
+  }, [
+    activeDateInfo,
+    primaryMatchResult,
+    rules,
+    secondaryMatchResult,
+    selectedDate,
+    showToast,
+  ]);
 
   const viewTitleMap: Record<AppView, string> = {
     dashboard: 'แดชบอร์ดปฏิบัติงานรายวันและสะสมรายเดือน',
@@ -1528,7 +1766,11 @@ export default function App() {
       />
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div
+        className={`flex-1 min-w-0 flex flex-col ${
+          printReportPayload ? 'print:hidden' : ''
+        }`}
+      >
         {/* Top Bar Contract: Breadcrumb on left, 1-2 primary actions on right */}
         <header className="sticky top-0 z-30 h-16 clay-topbar px-4 lg:px-7 flex items-center justify-between gap-4 no-print">
           <div className="flex items-center gap-3 min-w-0">
@@ -1563,7 +1805,36 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            {adminPinConfig.enabled && (
+              <button
+                type="button"
+                onClick={() =>
+                  isAdminLocked ? requestAdminUnlock() : handleLockAdmin()
+                }
+                title={
+                  isAdminLocked
+                    ? 'คลิกเพื่อกรอก PIN ปลดล็อกสิทธิ์แอดมิน'
+                    : 'คลิกเพื่อล็อกสิทธิ์แอดมิน'
+                }
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                  isAdminLocked ? 'clay-btn-secondary' : 'clay-btn-soft'
+                }`}
+              >
+                {isAdminLocked ? (
+                  <>
+                    <Lock className="w-3.5 h-3.5 text-amber-700" />
+                    <span className="hidden md:inline">ล็อกแอดมิน</span>
+                  </>
+                ) : (
+                  <>
+                    <Unlock className="w-3.5 h-3.5 text-emerald-700" />
+                    <span className="hidden md:inline">ปลดล็อกแล้ว</span>
+                  </>
+                )}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setActiveView('setup')}
@@ -1614,220 +1885,54 @@ export default function App() {
             </div>
           )}
 
-          {/* Daily Separated Date Selector Strip + Quick Multi-PDF Import on Audit View */}
+          {/* Daily Separated Date Navigator (Month + Week + Dropdown + Mini Calendar) on Audit View */}
           {!isLoading && matchResult && pdfResult && activeView === 'audit' && (
-            <section
-              aria-label="เลือกดูข้อมูลแยกรายวัน"
-              className="clay-card p-5 space-y-3.5"
-            >
-              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-                <div className="flex items-center gap-2 text-xs">
-                  <CalendarDays className="w-4 h-4 text-[#237CF0] shrink-0" />
-                  <span className="font-display font-semibold text-[#123866]">
-                    ข้อมูลแยกรายวัน ({separatedDailyTabs.length} วันทำการ)
-                  </span>
-                  <span className="text-sky-300 hidden sm:inline">·</span>
-                  <span className="text-[#547CA8] hidden sm:inline">
-                    คลิกเลือกแต่ละวันเพื่อตรวจสอบและออกรายงานแยกวันทันที
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  {/* Quick Audit Mode Segmented Switch */}
-                  <div className="inline-flex items-center gap-1 p-1 clay-track">
-                    <button
-                      type="button"
-                      onClick={() => setRules((r) => ({ ...r, auditMode: 'morning' }))}
-                      className={`px-3 py-1 text-xs font-medium transition-all whitespace-nowrap ${
-                        rules.auditMode === 'morning'
-                          ? 'clay-tab-active font-semibold'
-                          : 'text-[#426A99] hover:text-[#154A9B]'
-                      }`}
-                    >
-                      ตรวจเวลาตอนเช้า
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setRules((r) => ({ ...r, auditMode: 'full_day' }))}
-                      className={`px-3 py-1 text-xs font-medium transition-all whitespace-nowrap ${
-                        rules.auditMode === 'full_day'
-                          ? 'clay-tab-active font-semibold'
-                          : 'text-[#426A99] hover:text-[#154A9B]'
-                      }`}
-                    >
-                      ตรวจครบวัน
-                    </button>
-                  </div>
-
-                  <label
-                    className={`clay-btn-emerald inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer select-none ${
-                      isBatchImporting ? 'opacity-60 pointer-events-none' : ''
-                    }`}
-                  >
-                    <input
-                      ref={quickMultiPdfRef}
-                      type="file"
-                      accept=".pdf,application/pdf"
-                      multiple
-                      disabled={isBatchImporting}
-                      className="sr-only"
-                      onChange={(e) => {
-                        if (e.target.files && e.target.files.length > 0) {
-                          void handleBatchUploadPdfs(e.target.files);
-                        }
-                        e.target.value = '';
-                      }}
-                    />
-                    <FolderUp className="w-3.5 h-3.5" />
-                    <span>
-                      {isBatchImporting ? 'กำลังนำเข้า...' : '+ เพิ่มไฟล์ PDF วันอื่น'}
-                    </span>
-                  </label>
-                </div>
-              </div>
-
-              {/* Individual Day Tabs */}
-              <div className="flex items-center gap-2.5 overflow-x-auto pb-1 pt-0.5">
-                {separatedDailyTabs.map((tab) => {
-                  const isActive = activeDateInfo?.dateKey === tab.dateKey;
-                  const lateNum = isActive
-                    ? matchResult.summary.late
-                    : tab.snapshot?.late ?? 0;
-                  const missingMorningNum = isActive
-                    ? matchResult.summary.incompleteScan
-                    : tab.snapshot?.incompleteScan ?? 0;
-                  const blankTimeNum = isActive
-                    ? matchResult.summary.noScan
-                    : tab.snapshot?.noScan ?? 0;
-
-                  return (
-                    <button
-                      key={tab.dateKey}
-                      type="button"
-                      title="ไม่มีสแกนเช้า = พบเฉพาะเวลาบ่าย/เย็น · ช่องเวลาว่าง = มีชื่อใน PDF แต่ไม่มีเวลาสแกน (ลา/ไปราชการ/ลืมสแกน)"
-                      onClick={() => handleSelectDailyTab(tab)}
-                      className={`text-left px-4 py-2.5 whitespace-nowrap shrink-0 ${
-                        isActive
-                          ? 'clay-subcard-active text-[#123866]'
-                          : 'clay-subcard text-[#385E8A]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-semibold tabular-nums">
-                          {tab.thaiDateLabel}
-                        </span>
-                        {isActive && (
-                          <span className="text-[10px] font-semibold text-emerald-800 bg-[#C7F9DC] px-2 py-0.5 rounded-lg">
-                            กำลังแสดงผล
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#5A80AA]">
-                        <span className={lateNum > 0 ? 'text-amber-600 font-semibold' : ''}>
-                          สาย {lateNum}
-                        </span>
-                        <span className="mx-1.5 text-sky-300">·</span>
-                        <span
-                          className={
-                            missingMorningNum > 0 ? 'text-orange-600 font-semibold' : ''
-                          }
-                        >
-                          {rules.auditMode === 'morning'
-                            ? 'ไม่มีสแกนเช้า'
-                            : 'สแกนไม่ครบ'}{' '}
-                          {missingMorningNum}
-                        </span>
-                        <span className="mx-1.5 text-sky-300">·</span>
-                        <span
-                          className={blankTimeNum > 0 ? 'text-rose-600 font-semibold' : ''}
-                        >
-                          ช่องเวลาว่าง {blankTimeNum}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Brief definition line for clarity */}
-              <div className="text-[11px] text-[#557DA8] leading-relaxed">
-                <strong className="font-semibold text-[#234B7A]">คำอธิบาย:</strong>{' '}
-                <span>
-                  {rules.auditMode === 'morning'
-                    ? 'ไม่มีสแกนเช้า = มีเวลาเฉพาะช่วงบ่าย/เย็น'
-                    : 'สแกนไม่ครบ = พบเวลาสแกนเพียง 1 ครั้งในวันนั้น'}
-                </span>
-                <span className="mx-1.5 text-sky-300">·</span>
-                <span>
-                  ช่องเวลาว่าง = มีชื่อใน PDF แต่ไม่มีเวลาสแกน (ลา/ไปราชการ/ลืมสแกน)
-                </span>
-              </div>
-
-              {/* Contextual Rule & Quick Save Strip */}
-              <div className="pt-3 border-t border-sky-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-[#426996]">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span>เกณฑ์เวลา:</span>
-                  <strong className="font-mono text-[#123866] tabular-nums">
-                    {rules.enableFlexGovernmentHours
-                      ? rules.auditMode === 'morning'
-                        ? 'เหลื่อมเวลา (เข้าเช้าไม่เกิน 09:30 น.)'
-                        : 'เหลื่อมเวลา (07:30 / 08:30 / 09:30)'
-                      : rules.auditMode === 'morning'
-                      ? `เข้างานเช้าไม่เกิน ${rules.workStart} น. (ตัดรอบเช้า ${rules.morningCutoff} น.)`
-                      : `${rules.workStart} – ${rules.workEnd} น.`}
-                  </strong>
-                  {rules.lateGraceMinutes > 0 && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>ผ่อนผันสาย {rules.lateGraceMinutes} น.</span>
-                    </>
-                  )}
-                  <span aria-hidden="true">·</span>
-                  <button
-                    type="button"
-                    onClick={() => setActiveView('setup')}
-                    className="text-[#1F74EC] hover:underline font-semibold"
-                  >
-                    ปรับเกณฑ์เวลา
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-3 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={handleSaveCurrentDay}
-                    className="clay-btn-emerald inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>
-                      บันทึกยอดวัน {activeDateInfo?.thaiDateLabel || selectedDate}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      exportAttendanceToCsv(
-                        matchResult.records,
-                        activeDateInfo?.thaiDateLabel || selectedDate,
-                        rules.auditMode
-                      )
-                    }
-                    className="inline-flex items-center gap-1 text-xs text-[#346194] hover:text-[#154A9B] font-medium whitespace-nowrap"
-                  >
-                    <FileDown className="w-3.5 h-3.5" />
-                    <span>CSV เฉพาะวันนี้</span>
-                  </button>
-                </div>
-              </div>
-            </section>
+            <AuditDateNavigator
+              tabs={separatedDailyTabs}
+              holidays={holidays}
+              activeDateKey={activeDateInfo?.dateKey ?? null}
+              activeThaiDateLabel={activeDateInfo?.thaiDateLabel || selectedDate}
+              activeSummary={matchResult.summary}
+              rules={rules}
+              isBatchImporting={isBatchImporting}
+              onSelectMorningSlot={handleSelectMorningSlot}
+              onUpdateRules={handleUpdateRules}
+              onBatchUploadPdfs={(files) => void handleBatchUploadPdfs(files)}
+              onSelectTab={handleSelectDailyTab}
+              onOpenSetup={() => setActiveView('setup')}
+              onSaveCurrentDay={handleSaveCurrentDay}
+              onExportCsv={() =>
+                exportAttendanceToCsv(
+                  matchResult.records,
+                  activeDateInfo?.thaiDateLabel || selectedDate,
+                  rules.auditMode,
+                  primaryMatchResult && secondaryMatchResult
+                    ? {
+                        rules,
+                        primaryRecords: primaryMatchResult.records,
+                        secondaryRecords: secondaryMatchResult.records,
+                      }
+                    : undefined
+                )
+              }
+            />
           )}
 
           {/* Setup & File Upload View is ALWAYS accessible (even while loading or when no dataset is loaded) */}
           {activeView === 'setup' ? (
             <SetupAndRulesPanel
               rules={rules}
-              onUpdateRules={setRules}
+              onUpdateRules={handleUpdateRules}
+              holidays={holidays}
+              onUpdateHolidays={setHolidays}
+              lateAlertConfig={lateAlertConfig}
+              onUpdateLateAlertConfig={setLateAlertConfig}
+              adminPinEnabled={adminPinConfig.enabled}
+              isAdminUnlocked={isAdminUnlocked}
+              onRequestUnlock={() => requestAdminUnlock()}
+              onLockAdmin={handleLockAdmin}
+              onSetAdminPin={handleSetAdminPin}
+              onDisableAdminPin={handleDisableAdminPin}
               onUploadExcel={(f) => void handleUploadExcel(f)}
               onUploadPdf={(f) => void handleUploadPdf(f)}
               onReloadSample={() => void loadSampleFiles()}
@@ -1884,7 +1989,7 @@ export default function App() {
                 ))}
               </div>
             </div>
-          ) : !matchResult || !pdfResult ? (
+          ) : !matchResult || !primaryMatchResult || !secondaryMatchResult || !pdfResult ? (
             <div className="clay-card p-10 text-center space-y-3">
               <p className="text-sm font-semibold text-[#123866]">
                 ยังไม่มีชุดข้อมูลสำหรับการตรวจสอบ
@@ -1914,6 +2019,13 @@ export default function App() {
               {activeView === 'dashboard' && (
                 <DailyMonthlyDashboard
                   snapshots={evaluatedDailySnapshots}
+                  primarySnapshots={primaryDailySnapshots}
+                  secondarySnapshots={secondaryDailySnapshots}
+                  holidays={holidays}
+                  lateAlertConfig={lateAlertConfig}
+                  isAdminLocked={isAdminLocked}
+                  rules={rules}
+                  onSelectMorningSlot={handleSelectMorningSlot}
                   auditMode={rules.auditMode}
                   activeDateKey={activeDateInfo?.dateKey ?? null}
                   masterExcelFileName={excelFileName}
@@ -1923,6 +2035,19 @@ export default function App() {
                   onOpenDaySnapshot={handleOpenDaySnapshot}
                   onDeleteDaySnapshot={handleDeleteDaySnapshot}
                   onSaveCurrentDay={handleSaveCurrentDay}
+                  onPrintMonthlyReport={(args) =>
+                    setPrintReportPayload({
+                      kind: 'monthly',
+                      periodTitle: args.periodTitle,
+                      rules,
+                      primarySnapshots: args.primarySnapshots,
+                      primaryRollups: args.primaryRollups,
+                      secondarySnapshots: args.secondarySnapshots,
+                      secondaryRollups: args.secondaryRollups,
+                      lateAlertConfig,
+                    })
+                  }
+                  onOpenSetup={() => setActiveView('setup')}
                   canSaveCurrentDay={Boolean(matchResult && selectedDate)}
                   currentDayLabel={activeDateInfo?.thaiDateLabel ?? selectedDate}
                 />
@@ -1943,16 +2068,39 @@ export default function App() {
                     rules={rules}
                     records={matchResult.records}
                     summary={matchResult.summary}
+                    primarySummary={primaryMatchResult.summary}
+                    secondarySummary={secondaryMatchResult.summary}
+                    onSelectMorningSlot={handleSelectMorningSlot}
                     copiedBriefing={copiedBriefing}
+                    copiedDualBriefing={copiedDualBriefing}
                     onCopyBriefing={() => void handleCopyBriefing()}
+                    onCopyDualBriefing={() => void handleCopyDualBriefing()}
                     onExportDailyExcel={() =>
                       exportAttendanceToExcel(
                         matchResult.records,
                         matchResult.unmatchedPdf,
                         matchResult.summary,
                         activeDateInfo?.thaiDateLabel || selectedDate,
-                        rules.auditMode
+                        rules.auditMode,
+                        {
+                          rules,
+                          primaryRecords: primaryMatchResult.records,
+                          primarySummary: primaryMatchResult.summary,
+                          secondaryRecords: secondaryMatchResult.records,
+                          secondarySummary: secondaryMatchResult.summary,
+                        }
                       )
+                    }
+                    onPrintDailyReport={() =>
+                      setPrintReportPayload({
+                        kind: 'daily',
+                        dateLabel: activeDateInfo?.thaiDateLabel || selectedDate,
+                        rules,
+                        primaryRecords: primaryMatchResult.records,
+                        primarySummary: primaryMatchResult.summary,
+                        secondaryRecords: secondaryMatchResult.records,
+                        secondarySummary: secondaryMatchResult.summary,
+                      })
                     }
                     onFilterTableLate={() => setStatusFilter('late')}
                     onFilterTableMissingMorning={() =>
@@ -1993,6 +2141,7 @@ export default function App() {
                     employmentTypes={employmentTypes}
                     onConfirmId={handleConfirmId}
                     onUpdateRemark={handleUpdateRemark}
+                    onOpenBatchLeave={(rec) => setBatchLeaveTarget(rec)}
                   />
                 </>
               )}
@@ -2046,6 +2195,52 @@ export default function App() {
         onCancel={() => {
           if (!isDriveBusy) setConfirmModal(null);
         }}
+      />
+
+      {/* Feature 1: Multi-Day Batch Leave / Official Duty Modal */}
+      <BatchLeaveModal
+        open={Boolean(batchLeaveTarget)}
+        employeeKey={batchLeaveTarget?.key ?? ''}
+        employeeName={batchLeaveTarget?.employee.fullName ?? ''}
+        employeeSubtitle={
+          batchLeaveTarget
+            ? `${batchLeaveTarget.employee.positionTitle} · ${batchLeaveTarget.employee.employmentType}`
+            : undefined
+        }
+        initialReason={batchLeaveTarget?.remark || 'ลาพักผ่อน'}
+        initialDateKey={activeDateInfo?.dateKey ?? null}
+        availableDates={separatedDailyTabs.map((t) => ({
+          dateKey: t.dateKey,
+          thaiDateLabel: t.thaiDateLabel,
+        }))}
+        onApply={handleApplyBatchLeave}
+        onClose={() => setBatchLeaveTarget(null)}
+      />
+
+      {/* Feature 5: Admin PIN Unlock Modal */}
+      <AdminPinModal
+        open={pinModalOpen}
+        onVerifyPin={(pin) => verifyAdminPin(pin, adminPinConfig.pinHash)}
+        onUnlocked={() => {
+          setIsAdminUnlocked(true);
+          setPinModalOpen(false);
+          showToast('ปลดล็อกสิทธิ์แอดมินแล้ว');
+          if (pendingProtectedAction) {
+            const action = pendingProtectedAction;
+            setPendingProtectedAction(null);
+            action();
+          }
+        }}
+        onCancel={() => {
+          setPinModalOpen(false);
+          setPendingProtectedAction(null);
+        }}
+      />
+
+      {/* Feature 3: Print-Ready A4 Executive Report Modal */}
+      <ExecutivePrintReportModal
+        payload={printReportPayload}
+        onClose={() => setPrintReportPayload(null)}
       />
 
       {/* Transient Feedback Toast */}

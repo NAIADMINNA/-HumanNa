@@ -41,46 +41,49 @@
 .clay-sidebar {
   background: linear-gradient(180deg, #F5FBFF 0%, #E8F4FF 58%, #E4F8F0 100%);
   box-shadow:
-    10px 0 30px rgba(37, 114, 218, 0.11),
+    10px 0 30px rgba(37, 114, 218, 0.12),
     inset -6px 0 14px rgba(147, 197, 253, 0.28),
     inset 4px 0 12px rgba(255, 255, 255, 0.95);
-  border-right: 1px solid rgba(255, 255, 255, 0.88);
+  border-right: 2px solid #8CC2FA;
 }
 
 .clay-topbar {
-  background: linear-gradient(90deg, rgba(247, 252, 255, 0.92) 0%, rgba(238, 248, 255, 0.9) 65%, rgba(254, 252, 232, 0.88) 100%);
+  background: linear-gradient(90deg, rgba(247, 252, 255, 0.94) 0%, rgba(238, 248, 255, 0.92) 65%, rgba(254, 252, 232, 0.9) 100%);
   backdrop-filter: blur(14px);
   box-shadow:
-    0 10px 26px rgba(37, 114, 218, 0.09),
+    0 8px 22px rgba(37, 114, 218, 0.1),
     inset 0 -3px 8px rgba(147, 197, 253, 0.22),
     inset 0 2px 6px rgba(255, 255, 255, 0.95);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.88);
+  border-bottom: 2px solid #8CC2FA;
 }
 
 .clay-card {
   background: linear-gradient(155deg, #FFFFFF 0%, #F4FAFF 100%);
-  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  border: 2px solid #7DB7F8;
   border-radius: 1.75rem;
   box-shadow:
-    10px 14px 30px rgba(37, 114, 218, 0.12),
-    3px 5px 12px rgba(37, 114, 218, 0.06),
+    0 0 0 1px rgba(255, 255, 255, 0.85),
+    10px 14px 28px rgba(32, 108, 214, 0.14),
+    3px 5px 12px rgba(32, 108, 214, 0.08),
     inset -6px -8px 16px rgba(147, 197, 253, 0.24),
     inset 6px 8px 16px rgba(255, 255, 255, 0.96);
 }
 
 .clay-hero {
   background: linear-gradient(132deg, #4AA8FF 0%, #2682F3 56%, #1D99C9 100%);
-  border: 1.5px solid rgba(191, 226, 255, 0.6);
+  border: 2px solid #93C5FD;
   border-radius: 1.75rem;
   box-shadow:
-    0 18px 34px rgba(28, 102, 220, 0.24),
-    0 6px 14px rgba(29, 153, 201, 0.16),
+    0 0 0 1px rgba(255, 255, 255, 0.4),
+    0 18px 34px rgba(28, 102, 220, 0.26),
+    0 6px 14px rgba(29, 153, 201, 0.18),
     inset 6px 8px 18px rgba(210, 240, 255, 0.52),
     inset -8px -10px 20px rgba(14, 67, 148, 0.32);
 }
 
 .clay-hero-band {
   background: linear-gradient(132deg, #4AA8FF 0%, #2682F3 58%, #1C96C7 100%);
+  border-bottom: 2px solid #60A5FA;
   box-shadow:
     inset 6px 8px 18px rgba(210, 240, 255, 0.48),
     inset -6px -8px 18px rgba(14, 67, 148, 0.28);
@@ -88,10 +91,10 @@
 
 .clay-subcard {
   background: linear-gradient(150deg, #FFFFFF 0%, #EFF7FF 100%);
-  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  border: 2px solid #8BC2FB;
   border-radius: 1.25rem;
   box-shadow:
-    6px 9px 18px rgba(37, 114, 218, 0.1),
+    6px 9px 18px rgba(32, 108, 214, 0.12),
     inset -4px -5px 10px rgba(147, 197, 253, 0.24),
     inset 4px 5px 10px rgba(255, 255, 255, 0.96);
   transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
@@ -101,18 +104,20 @@
 
 .clay-subcard:hover {
   transform: translateY(-2px);
+  border-color: #3B82F6;
   box-shadow:
-    8px 13px 24px rgba(37, 114, 218, 0.16),
+    8px 13px 24px rgba(32, 108, 214, 0.18),
     inset -4px -5px 10px rgba(147, 197, 253, 0.3),
     inset 4px 5px 12px rgba(255, 255, 255, 0.98);
 }
 
 .clay-subcard-active {
-  background: linear-gradient(150deg, #F0F8FF 0%, #D9ECFF 100%);
-  border: 1.5px solid rgba(56, 152, 255, 0.65);
+  background: linear-gradient(150deg, #EAF5FF 0%, #D4E9FF 100%);
+  border: 2.5px solid #1D6FEB;
   border-radius: 1.25rem;
   box-shadow:
-    6px 10px 22px rgba(37, 114, 218, 0.2),
+    0 0 0 3px rgba(37, 99, 235, 0.14),
+    6px 10px 22px rgba(37, 114, 218, 0.22),
     inset -4px -6px 12px rgba(59, 130, 246, 0.22),
     inset 4px 5px 12px rgba(255, 255, 255, 0.95);
 }
@@ -120,10 +125,10 @@
 /* Soft Light Green (Mint) Puffy 3D Clay Card */
 .clay-mint-card {
   background: linear-gradient(150deg, #F7FFFA 0%, #DCFCE8 100%);
-  border: 1.5px solid rgba(255, 255, 255, 0.94);
+  border: 2px solid #5EE0A8;
   border-radius: 1.25rem;
   box-shadow:
-    6px 9px 18px rgba(16, 185, 129, 0.14),
+    6px 9px 18px rgba(16, 185, 129, 0.15),
     inset -4px -5px 11px rgba(110, 231, 183, 0.34),
     inset 4px 5px 10px rgba(255, 255, 255, 0.97);
   transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
@@ -133,18 +138,20 @@
 
 .clay-mint-card:hover {
   transform: translateY(-2px);
+  border-color: #10B981;
   box-shadow:
-    8px 13px 24px rgba(16, 185, 129, 0.2),
+    8px 13px 24px rgba(16, 185, 129, 0.22),
     inset -4px -5px 11px rgba(110, 231, 183, 0.42),
     inset 4px 5px 12px rgba(255, 255, 255, 0.99);
 }
 
 .clay-mint-card-active {
-  background: linear-gradient(150deg, #EEFFF5 0%, #C7F9DC 100%);
-  border: 1.5px solid rgba(34, 197, 94, 0.65);
+  background: linear-gradient(150deg, #E8FFF2 0%, #BFF6D6 100%);
+  border: 2.5px solid #059669;
   border-radius: 1.25rem;
   box-shadow:
-    6px 10px 22px rgba(16, 185, 129, 0.24),
+    0 0 0 3px rgba(16, 185, 129, 0.16),
+    6px 10px 22px rgba(16, 185, 129, 0.25),
     inset -4px -6px 12px rgba(52, 211, 153, 0.32),
     inset 4px 5px 12px rgba(255, 255, 255, 0.96);
 }
@@ -152,10 +159,10 @@
 /* Soft Pastel Yellow (Buttercream) Puffy 3D Clay Card */
 .clay-yellow-card {
   background: linear-gradient(150deg, #FFFEF5 0%, #FEF3B8 100%);
-  border: 1.5px solid rgba(255, 255, 255, 0.94);
+  border: 2px solid #F4BE37;
   border-radius: 1.25rem;
   box-shadow:
-    6px 9px 18px rgba(217, 159, 6, 0.14),
+    6px 9px 18px rgba(217, 159, 6, 0.16),
     inset -4px -5px 11px rgba(252, 211, 77, 0.36),
     inset 4px 5px 10px rgba(255, 255, 255, 0.97);
   transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
@@ -165,44 +172,47 @@
 
 .clay-yellow-card:hover {
   transform: translateY(-2px);
+  border-color: #D97706;
   box-shadow:
-    8px 13px 24px rgba(217, 159, 6, 0.2),
+    8px 13px 24px rgba(217, 159, 6, 0.23),
     inset -4px -5px 11px rgba(252, 211, 77, 0.44),
     inset 4px 5px 12px rgba(255, 255, 255, 0.99);
 }
 
 .clay-yellow-card-active {
-  background: linear-gradient(150deg, #FFFCE8 0%, #FDE992 100%);
-  border: 1.5px solid rgba(234, 179, 8, 0.7);
+  background: linear-gradient(150deg, #FFFCE5 0%, #FDE68A 100%);
+  border: 2.5px solid #D97706;
   border-radius: 1.25rem;
   box-shadow:
-    6px 10px 22px rgba(217, 159, 6, 0.24),
+    0 0 0 3px rgba(245, 158, 11, 0.18),
+    6px 10px 22px rgba(217, 159, 6, 0.26),
     inset -4px -6px 12px rgba(245, 158, 11, 0.26),
     inset 4px 5px 12px rgba(255, 255, 255, 0.96);
 }
 
 .clay-amber-panel {
   background: linear-gradient(150deg, #FFFEF3 0%, #FEF2B8 100%);
-  border: 1.5px solid rgba(255, 255, 255, 0.94);
+  border: 2px solid #F2B82E;
   border-radius: 1.35rem;
   box-shadow:
-    6px 10px 20px rgba(217, 159, 6, 0.13),
+    6px 10px 20px rgba(217, 159, 6, 0.15),
     inset -4px -6px 12px rgba(252, 211, 77, 0.34),
     inset 5px 6px 12px rgba(255, 255, 255, 0.96);
 }
 
 .clay-ice-panel {
   background: linear-gradient(150deg, #F8FCFF 0%, #E8F4FF 100%);
-  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  border: 2px solid #8BC2FB;
   border-radius: 1.35rem;
   box-shadow:
-    6px 10px 20px rgba(37, 114, 218, 0.1),
+    6px 10px 20px rgba(37, 114, 218, 0.11),
     inset -4px -6px 12px rgba(147, 197, 253, 0.25),
     inset 5px 6px 12px rgba(255, 255, 255, 0.95);
 }
 
 .clay-track {
   background: #DCEBFF;
+  border: 1.5px solid #8BC2FB;
   border-radius: 0.95rem;
   box-shadow:
     inset 3px 4px 8px rgba(37, 114, 218, 0.16),
@@ -212,9 +222,10 @@
 .clay-tab-active {
   background: linear-gradient(150deg, #FFFFFF 0%, #F1F8FF 100%);
   color: #14499E;
+  border: 1.5px solid #3B82F6;
   border-radius: 0.75rem;
   box-shadow:
-    3px 5px 10px rgba(37, 114, 218, 0.16),
+    3px 5px 10px rgba(37, 114, 218, 0.18),
     inset -2px -3px 6px rgba(147, 197, 253, 0.28),
     inset 2px 3px 6px rgba(255, 255, 255, 0.98);
 }
@@ -222,7 +233,7 @@
 .clay-btn-primary {
   background: linear-gradient(145deg, #4BA8FF 0%, #2279F0 100%);
   color: #ffffff;
-  border: 1px solid rgba(191, 226, 255, 0.5);
+  border: 1.5px solid #1C60D1;
   border-radius: 0.95rem;
   box-shadow:
     4px 7px 16px rgba(34, 121, 240, 0.34),
@@ -249,20 +260,22 @@
 .clay-btn-white {
   background: linear-gradient(150deg, #FFFFFF 0%, #EDF6FF 100%);
   color: #1652B0;
-  border: 1.5px solid rgba(255, 255, 255, 0.95);
+  border: 1.5px solid #8BC2FB;
   border-radius: 0.95rem;
   box-shadow:
-    4px 7px 16px rgba(15, 62, 158, 0.2),
-    inset -3px -4px 8px rgba(147, 197, 253, 0.35),
+    4px 7px 16px rgba(15, 62, 158, 0.16),
+    inset -3px -4px 8px rgba(147, 197, 253, 0.32),
     inset 3px 4px 8px rgba(255, 255, 255, 0.98);
   transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 160ms ease;
 }
 
 .clay-btn-white:hover:not(:disabled) {
   transform: translateY(-1.5px);
+  border-color: #3B82F6;
   box-shadow:
-    6px 10px 20px rgba(15, 62, 158, 0.26),
+    6px 10px 20px rgba(15, 62, 158, 0.22),
     inset -3px -4px 8px rgba(147, 197, 253, 0.4),
     inset 3px 4px 10px rgba(255, 255, 255, 1);
 }
@@ -274,18 +287,20 @@
 .clay-btn-soft {
   background: linear-gradient(150deg, #F6FAFF 0%, #E1EFFF 100%);
   color: #1955AD;
-  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  border: 1.5px solid #7DB7F8;
   border-radius: 0.95rem;
   box-shadow:
-    4px 6px 14px rgba(37, 114, 218, 0.14),
+    4px 6px 14px rgba(37, 114, 218, 0.15),
     inset -3px -4px 8px rgba(147, 197, 253, 0.32),
     inset 3px 4px 8px rgba(255, 255, 255, 0.95);
   transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 160ms ease;
 }
 
 .clay-btn-soft:hover:not(:disabled) {
   transform: translateY(-1.5px);
+  border-color: #3B82F6;
   box-shadow:
     6px 9px 18px rgba(37, 114, 218, 0.2),
     inset -3px -4px 8px rgba(147, 197, 253, 0.38),
@@ -295,18 +310,20 @@
 .clay-btn-yellow {
   background: linear-gradient(150deg, #FFFDE8 0%, #FDE896 100%);
   color: #7A4B06;
-  border: 1.5px solid rgba(255, 255, 255, 0.94);
+  border: 1.5px solid #EAB308;
   border-radius: 0.95rem;
   box-shadow:
     4px 7px 16px rgba(180, 122, 6, 0.2),
     inset -3px -4px 8px rgba(245, 192, 36, 0.38),
     inset 3px 4px 8px rgba(255, 255, 255, 0.98);
   transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 160ms ease;
 }
 
 .clay-btn-yellow:hover:not(:disabled) {
   transform: translateY(-1.5px);
+  border-color: #CA8A04;
   box-shadow:
     6px 10px 20px rgba(180, 122, 6, 0.26),
     inset -3px -4px 8px rgba(245, 192, 36, 0.45),
@@ -320,18 +337,20 @@
 .clay-btn-emerald {
   background: linear-gradient(150deg, #EEFFF5 0%, #BEF5D6 100%);
   color: #065F46;
-  border: 1.5px solid rgba(255, 255, 255, 0.94);
+  border: 1.5px solid #34D399;
   border-radius: 0.95rem;
   box-shadow:
     4px 7px 16px rgba(16, 185, 129, 0.2),
     inset -3px -4px 8px rgba(74, 222, 128, 0.38),
     inset 3px 4px 8px rgba(255, 255, 255, 0.98);
   transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 160ms ease;
 }
 
 .clay-btn-emerald:hover:not(:disabled) {
   transform: translateY(-1.5px);
+  border-color: #10B981;
   box-shadow:
     6px 10px 20px rgba(16, 185, 129, 0.26),
     inset -3px -4px 8px rgba(74, 222, 128, 0.46),
@@ -344,7 +363,7 @@
 
 .clay-input {
   background: #F4F9FF;
-  border: 1.5px solid rgba(191, 219, 254, 0.85);
+  border: 2px solid #8BC2FB;
   border-radius: 0.95rem;
   color: #143254;
   box-shadow:
@@ -355,14 +374,14 @@
 
 .clay-input:focus {
   outline: none;
-  border-color: #3898FF;
+  border-color: #2563EB;
   box-shadow:
-    0 0 0 3px rgba(56, 152, 255, 0.2),
+    0 0 0 3px rgba(37, 99, 235, 0.18),
     inset 2px 3px 6px rgba(37, 114, 218, 0.08);
 }
 
 .clay-table-head {
-  background: linear-gradient(180deg, #EEF6FF 0%, #E4F0FF 100%);
+  background: linear-gradient(180deg, #E8F3FF 0%, #DFEEFF 100%);
 }
 
 /* Soft sky-blue custom scrollbars */
@@ -392,15 +411,28 @@
 }
 
 @media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
   .no-print {
     display: none !important;
   }
   body {
     background: #ffffff !important;
+    color: #0f172a !important;
   }
   .clay-card,
   .clay-subcard,
   .clay-hero {
     box-shadow: none !important;
+  }
+  .print-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
   }
 }

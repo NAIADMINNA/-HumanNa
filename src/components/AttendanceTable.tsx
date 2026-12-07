@@ -1,12 +1,15 @@
 import { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  CalendarRange,
   Check,
   CheckCircle2,
   Clock,
   HelpCircle,
   MinusCircle,
+  Pencil,
   Search,
+  X,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -15,6 +18,11 @@ import type {
   MatchedAttendanceRecord,
 } from '../types/attendance';
 import { formatDurationThai, getStatusLabel } from '../utils/matcher';
+import {
+  QUICK_REASON_PRESETS,
+  classifyRemarkCategory,
+  summarizeRemarkCategories,
+} from '../utils/adminSettings';
 import type { StatusFilter } from './SummaryStrip';
 
 interface AttendanceTableProps {
@@ -26,17 +34,10 @@ interface AttendanceTableProps {
   employmentTypes: string[];
   onConfirmId: (recordKey: string, pdfId: string) => void;
   onUpdateRemark: (recordKey: string, remark: string) => void;
+  onOpenBatchLeave?: (record: MatchedAttendanceRecord) => void;
 }
 
-const REMARK_PRESETS = [
-  'ลาป่วย',
-  'ลากิจ',
-  'ลาพักผ่อน',
-  'ไปราชการ',
-  'ปฏิบัติงานนอกสถานที่',
-  'ลืมสแกนเข้า',
-  'ลืมสแกนออก',
-];
+const INLINE_QUICK_PRESETS = QUICK_REASON_PRESETS.slice(0, 6);
 
 function StatusDisplay({
   status,
@@ -119,6 +120,7 @@ export function AttendanceTable({
   employmentTypes,
   onConfirmId,
   onUpdateRemark,
+  onOpenBatchLeave,
 }: AttendanceTableProps) {
   const isMorning = auditMode === 'morning';
   const showEveningColumn = !isMorning || hasEveningData;
@@ -127,6 +129,8 @@ export function AttendanceTable({
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [draftRemark, setDraftRemark] = useState('');
+
+  const remarkStats = useMemo(() => summarizeRemarkCategories(records), [records]);
 
   const pendingCount = useMemo(
     () =>
@@ -266,19 +270,45 @@ export function AttendanceTable({
         </div>
       </div>
 
-      {/* Results count line */}
-      <div className="px-5 py-2.5 clay-table-head border-b border-sky-200/70 flex items-center justify-between text-xs text-[#476F9C]">
-        <span>
-          แสดงผล{' '}
-          <strong className="font-mono text-[#123866] tabular-nums">
-            {filteredRecords.length}
-          </strong>{' '}
-          จากทั้งหมด{' '}
-          <strong className="font-mono text-[#123866] tabular-nums">
-            {records.length}
-          </strong>{' '}
-          รายการ
-        </span>
+      {/* Results count & Explained Leave vs Unexplained Missing Breakdown */}
+      <div className="px-5 py-2.5 clay-table-head border-b border-sky-200/70 flex flex-wrap items-center justify-between gap-2 text-xs text-[#476F9C]">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span>
+            แสดงผล{' '}
+            <strong className="font-mono text-[#123866] tabular-nums">
+              {filteredRecords.length}
+            </strong>{' '}
+            จากทั้งหมด{' '}
+            <strong className="font-mono text-[#123866] tabular-nums">
+              {records.length}
+            </strong>{' '}
+            รายการ
+          </span>
+          {(remarkStats.explainedCount > 0 ||
+            remarkStats.unexplainedMissingCount > 0) && (
+            <>
+              <span className="text-sky-300" aria-hidden="true">
+                ·
+              </span>
+              <span className="text-emerald-800 font-medium font-mono tabular-nums">
+                ระบุเหตุผลแล้ว {remarkStats.explainedCount} คน
+                {remarkStats.explainedCount > 0 && (
+                  <span className="font-sans font-normal text-[#4C7098] ml-1">
+                    (ลา {remarkStats.leaveCount} · ไปราชการ/อบรม{' '}
+                    {remarkStats.officialDutyCount} · ลืมสแกน{' '}
+                    {remarkStats.forgotScanCount})
+                  </span>
+                )}
+              </span>
+              <span className="text-sky-300" aria-hidden="true">
+                ·
+              </span>
+              <span className="text-rose-700 font-medium font-mono tabular-nums">
+                ไม่พบสแกน (ยังไม่ระบุเหตุผล) {remarkStats.unexplainedMissingCount} คน
+              </span>
+            </>
+          )}
+        </div>
         {(searchQuery || statusFilter !== 'all' || typeFilter !== 'all') && (
           <button
             type="button"
@@ -454,7 +484,7 @@ export function AttendanceTable({
                       )}
                     </td>
 
-                    {/* HR Remark & Quick Actions */}
+                    {/* HR Remark & 1-Click Leave/Reason Actions */}
                     <td className="py-2.5 pl-3 pr-4">
                       {isNeedsConfirm && r.pdfEmployee && (
                         <button
@@ -491,35 +521,107 @@ export function AttendanceTable({
                             </button>
                           </div>
                           <div className="flex flex-wrap gap-1">
-                            {REMARK_PRESETS.map((preset) => (
+                            {QUICK_REASON_PRESETS.map((preset) => (
                               <button
-                                key={preset}
+                                key={preset.label}
                                 type="button"
                                 onClick={() => {
-                                  onUpdateRemark(r.key, preset);
+                                  onUpdateRemark(r.key, preset.label);
                                   setEditingKey(null);
                                 }}
-                                className="clay-btn-soft px-2 py-0.5 text-[11px]"
+                                className={`px-2 py-0.5 text-[11px] font-medium rounded-lg border transition-colors ${preset.toneClass}`}
                               >
-                                {preset}
+                                {preset.label}
                               </button>
                             ))}
                           </div>
                         </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => startEditRemark(r)}
-                          className="text-left text-xs text-[#486B94] hover:text-[#1E6EE8] transition-colors w-full py-0.5"
-                        >
-                          {r.remark ? (
-                            <span className="text-[#143254] font-medium">{r.remark}</span>
-                          ) : (
-                            <span className="text-[#7E9EC2] hover:text-[#1E6EE8]">
-                              + เพิ่มหมายเหตุ (ลา/ไปราชการ)
-                            </span>
+                      ) : r.remark ? (
+                        <div className="flex items-center flex-wrap gap-1.5">
+                          {(() => {
+                            const cat = classifyRemarkCategory(r.remark);
+                            const badgeTone =
+                              cat === 'leave'
+                                ? 'bg-[#EBF5FF] text-[#154A9B] border-[#8EC3FA]'
+                                : cat === 'official_duty'
+                                ? 'bg-[#FFFBE0] text-amber-900 border-[#F2BE36]'
+                                : cat === 'forgot_scan'
+                                ? 'bg-[#FFF3E8] text-orange-800 border-orange-300'
+                                : 'bg-slate-50 text-slate-800 border-slate-300';
+                            return (
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-xs font-semibold ${badgeTone}`}
+                              >
+                                {r.remark}
+                              </span>
+                            );
+                          })()}
+                          <button
+                            type="button"
+                            onClick={() => startEditRemark(r)}
+                            title="แก้ไขหมายเหตุ"
+                            className="p-1 rounded-lg text-[#486B94] hover:text-[#1D6FEB] hover:bg-sky-50"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateRemark(r.key, '')}
+                            title="ล้างหมายเหตุ"
+                            className="p-1 rounded-lg text-[#7E9EC2] hover:text-rose-600 hover:bg-rose-50"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                          {onOpenBatchLeave && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenBatchLeave(r)}
+                              title="ใส่เหตุผลนี้หลายวันติดกัน"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg border border-[#B9DAFC] bg-white text-[10px] font-semibold text-[#1D6FEB] hover:bg-sky-50 whitespace-nowrap"
+                            >
+                              <CalendarRange className="w-3 h-3" />
+                              <span>หลายวัน</span>
+                            </button>
                           )}
-                        </button>
+                        </div>
+                      ) : (
+                        <div className="space-y-1">
+                          {r.status !== 'on_time' && (
+                            <div className="flex flex-wrap gap-1">
+                              {INLINE_QUICK_PRESETS.map((preset) => (
+                                <button
+                                  key={preset.label}
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateRemark(r.key, preset.label)
+                                  }
+                                  className={`px-2 py-0.5 text-[11px] font-medium rounded-lg border transition-colors ${preset.toneClass}`}
+                                >
+                                  {preset.shortLabel}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => startEditRemark(r)}
+                              className="text-left text-[11px] text-[#557DA8] hover:text-[#1E6EE8] transition-colors font-medium"
+                            >
+                              + พิมพ์หมายเหตุเอง
+                            </button>
+                            {onOpenBatchLeave && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenBatchLeave(r)}
+                                className="inline-flex items-center gap-1 text-[11px] text-[#1D6FEB] hover:underline font-semibold"
+                              >
+                                <CalendarRange className="w-3 h-3" />
+                                <span>ใส่หลายวัน</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       )}
                     </td>
                   </tr>

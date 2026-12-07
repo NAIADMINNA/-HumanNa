@@ -35,9 +35,16 @@ export interface PdfParseResult {
 
 export type AuditMode = 'morning' | 'full_day';
 
+export type MorningRuleSlot = 'primary' | 'secondary';
+
 export interface AttendanceRules {
   auditMode: AuditMode; // 'morning' = ตรวจเวลาเข้างานตอนเช้า, 'full_day' = ตรวจครบวันเข้า-ออก
-  workStart: string; // "08:30"
+  workStart: string; // Effective active morning start time ("08:30" or "08:40"), synced with activeMorningSlot
+  morningStartPrimary: string; // Admin Format 1 morning start time (default "08:30")
+  morningStartPrimaryLabel: string; // Admin Format 1 display label
+  morningStartSecondary: string; // Admin Format 2 morning start time (default "08:40")
+  morningStartSecondaryLabel: string; // Admin Format 2 display label
+  activeMorningSlot: MorningRuleSlot; // Active format shown on screen ('primary' | 'secondary')
   workEnd: string; // "16:30"
   morningCutoff: string; // "12:00" — scans at/after this with only 1 punch count as missing morning scan
   lateGraceMinutes: number; // 0

@@ -1,9 +1,11 @@
 import type {
+  AttendanceRules,
   AttendanceStatus,
   ExcelEmployee,
 } from '../types/attendance';
 import {
   normalizeDateKey,
+  reevaluateDailySnapshot,
   type DailyAuditSnapshot,
   type DailyEmployeeSnapshot,
 } from './dailyArchive';
@@ -12,6 +14,11 @@ import {
   DriveAuthExpiredError,
   GOOGLE_SHEET_MIME_TYPE,
 } from './googleDriveStorage';
+import {
+  DEFAULT_RULES,
+  buildRulesForMorningSlot,
+  getMorningSlotMeta,
+} from './matcher';
 import { normalizeThaiName } from './thaiPdfDecoder';
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
@@ -299,6 +306,7 @@ async function styleHeaderRows(
 
 /**
  * Sync master roster and daily attendance snapshots into Google Sheets inside the target Drive folder.
+ * Automatically writes BOTH admin-configured morning start-time formats (e.g. 08:30 & 08:40).
  */
 export async function syncAttendanceToGoogleSheet(params: {
   accessToken: string;
@@ -307,6 +315,7 @@ export async function syncAttendanceToGoogleSheet(params: {
   spreadsheetTitle?: string;
   roster: ExcelEmployee[];
   snapshots: DailyAuditSnapshot[];
+  rules?: AttendanceRules;
   includeDailyTabsForDateKeys?: string[];
 }): Promise<SpreadsheetSyncResult> {
   const {
@@ -316,8 +325,17 @@ export async function syncAttendanceToGoogleSheet(params: {
     spreadsheetTitle = DEFAULT_SHEET_TITLE,
     roster,
     snapshots,
+    rules = DEFAULT_RULES,
     includeDailyTabsForDateKeys,
   } = params;
+
+  const primaryRules = buildRulesForMorningSlot(rules, 'primary');
+  const secondaryRules = buildRulesForMorningSlot(rules, 'secondary');
+  const m1 = getMorningSlotMeta(rules, 'primary');
+  const m2 = getMorningSlotMeta(rules, 'secondary');
+
+  const primaryTabSummary = `สรุปรายวัน (${m1.timeDot})`;
+  const secondaryTabSummary = `สรุปรายวัน (${m2.timeDot})`;
 
   let spreadsheetId = existingSpreadsheetId;
   let createdNew = false;
@@ -332,10 +350,25 @@ export async function syncAttendanceToGoogleSheet(params: {
     createdNew = true;
   }
 
+  const primarySnapshots = snapshots.map((s) =>
+    reevaluateDailySnapshot(s, primaryRules, roster)
+  );
+  const secondarySnapshots = snapshots.map((s) =>
+    reevaluateDailySnapshot(s, secondaryRules, roster)
+  );
+  const secondaryByDate = new Map(
+    secondarySnapshots.map((s) => [s.dateKey, s])
+  );
+
   const requiredTabs: string[] = [];
   if (roster.length > 0) requiredTabs.push(SHEET_TAB_ROSTER);
-  if (snapshots.length > 0) {
-    requiredTabs.push(SHEET_TAB_DAILY_SUMMARY, SHEET_TAB_DAILY_RECORDS);
+  if (primarySnapshots.length > 0) {
+    requiredTabs.push(
+      SHEET_TAB_DAILY_SUMMARY,
+      primaryTabSummary,
+      secondaryTabSummary,
+      SHEET_TAB_DAILY_RECORDS
+    );
   }
   if (requiredTabs.length === 0) {
     requiredTabs.push(SHEET_TAB_ROSTER);
@@ -343,11 +376,14 @@ export async function syncAttendanceToGoogleSheet(params: {
 
   // Also create/update human-readable per-day tabs for selected/recent snapshots (up to 5 latest)
   const targetDailySnapshots = includeDailyTabsForDateKeys
-    ? snapshots.filter((s) => includeDailyTabsForDateKeys.includes(s.dateKey))
-    : snapshots.slice(-5);
+    ? primarySnapshots.filter((s) =>
+        includeDailyTabsForDateKeys.includes(s.dateKey)
+      )
+    : primarySnapshots.slice(-5);
 
   const dailyTabEntries = targetDailySnapshots.map((snap) => ({
     snap,
+    secondarySnap: secondaryByDate.get(snap.dateKey) ?? snap,
     tabName: sanitizeDailyTabTitle(snap.thaiDateLabel, snap.dateKey),
   }));
 
@@ -399,13 +435,59 @@ export async function syncAttendanceToGoogleSheet(params: {
     });
   }
 
-  if (snapshots.length > 0) {
-    const sortedSnapshots = [...snapshots].sort((a, b) =>
+  if (primarySnapshots.length > 0) {
+    const sortedPrimary = [...primarySnapshots].sort((a, b) =>
+      a.dateKey.localeCompare(b.dateKey)
+    );
+    const sortedSecondary = [...secondarySnapshots].sort((a, b) =>
       a.dateKey.localeCompare(b.dateKey)
     );
 
-    const summaryRows: Array<Array<string | number>> = [
+    // Combined dual-format overview tab ("สรุปรายวัน")
+    const dualSummaryRows: Array<Array<string | number>> = [
       [
+        'วันที่',
+        'รหัสวันที่',
+        'ไฟล์ PDF',
+        'บุคลากรทั้งหมด',
+        `มาทันเวลา (${m1.time})`,
+        `มาสาย (${m1.time})`,
+        `มาทันเวลา (${m2.time})`,
+        `มาสาย (${m2.time})`,
+        'ไม่พบสแกนเช้า/ไม่ครบ',
+        'ช่องเวลาว่าง',
+        'ไม่พบใน PDF',
+        'อัปเดตล่าสุด',
+      ],
+      ...sortedPrimary.map((s1) => {
+        const s2 = secondaryByDate.get(s1.dateKey) ?? s1;
+        return [
+          s1.thaiDateLabel,
+          s1.dateKey,
+          s1.pdfFileName,
+          s1.totalExcel,
+          s1.onTime,
+          s1.late,
+          s2.onTime,
+          s2.late,
+          s1.incompleteScan,
+          s1.noScan,
+          s1.notInPdf,
+          s1.savedAt,
+        ];
+      }),
+    ];
+    valueData.push({
+      range: `${escapeSheetNameForA1(SHEET_TAB_DAILY_SUMMARY)}!A1`,
+      values: dualSummaryRows,
+    });
+
+    const buildSingleSummaryRows = (
+      list: DailyAuditSnapshot[],
+      timeLabel: string
+    ): Array<Array<string | number>> => [
+      [
+        'เกณฑ์เวลา',
         'วันที่',
         'รหัสวันที่',
         'ไฟล์ PDF',
@@ -419,7 +501,8 @@ export async function syncAttendanceToGoogleSheet(params: {
         'รอชี้แจง',
         'อัปเดตล่าสุด',
       ],
-      ...sortedSnapshots.map((s) => [
+      ...list.map((s) => [
+        timeLabel,
         s.thaiDateLabel,
         s.dateKey,
         s.pdfFileName,
@@ -434,11 +517,18 @@ export async function syncAttendanceToGoogleSheet(params: {
         s.savedAt,
       ]),
     ];
+
     valueData.push({
-      range: `${escapeSheetNameForA1(SHEET_TAB_DAILY_SUMMARY)}!A1`,
-      values: summaryRows,
+      range: `${escapeSheetNameForA1(primaryTabSummary)}!A1`,
+      values: buildSingleSummaryRows(sortedPrimary, m1.label),
+    });
+    valueData.push({
+      range: `${escapeSheetNameForA1(secondaryTabSummary)}!A1`,
+      values: buildSingleSummaryRows(sortedSecondary, m2.label),
     });
 
+    // Master records tab: columns A-Q kept 100% compatible with loadAttendanceFromGoogleSheet,
+    // plus columns R-U storing Format 2 evaluation side-by-side!
     const recordRows: Array<Array<string | number>> = [
       [
         'รหัสวันที่',
@@ -450,37 +540,46 @@ export async function syncAttendanceToGoogleSheet(params: {
         'ตำแหน่ง',
         'เวลาเข้า',
         'เวลาออก',
-        'นาทีสาย',
+        `นาทีสาย (${m1.time})`,
         'นาทีกลับก่อน',
         'นาทีทำงาน',
-        'สถานะ',
+        `สถานะ (${m1.time})`,
         'รหัสสถานะ',
         'หมายเหตุ',
         'ไฟล์ PDF',
         'อัปเดตล่าสุด',
+        `นาทีสาย (${m2.time})`,
+        `สถานะ (${m2.time})`,
+        `รหัสสถานะ (${m2.time})`,
       ],
     ];
 
-    for (const s of sortedSnapshots) {
-      for (const r of s.records) {
+    for (const s1 of sortedPrimary) {
+      const s2 = secondaryByDate.get(s1.dateKey);
+      const secRecByKey = new Map((s2?.records ?? []).map((r) => [r.key, r]));
+      for (const r1 of s1.records) {
+        const r2 = secRecByKey.get(r1.key);
         recordRows.push([
-          s.dateKey,
-          s.thaiDateLabel,
-          r.resolvedId || '',
-          r.positionId || '',
-          r.fullName || '',
-          r.employmentType || '',
-          r.positionTitle || '',
-          r.firstTime ?? '',
-          r.lastTime ?? '',
-          r.lateMinutes ?? 0,
-          r.earlyLeaveMinutes ?? 0,
-          r.workMinutes ?? '',
-          STATUS_LABELS_TH[r.status] || r.status,
-          r.status,
-          r.remark || '',
-          s.pdfFileName,
-          s.savedAt,
+          s1.dateKey,
+          s1.thaiDateLabel,
+          r1.resolvedId || '',
+          r1.positionId || '',
+          r1.fullName || '',
+          r1.employmentType || '',
+          r1.positionTitle || '',
+          r1.firstTime ?? '',
+          r1.lastTime ?? '',
+          r1.lateMinutes ?? 0,
+          r1.earlyLeaveMinutes ?? 0,
+          r1.workMinutes ?? '',
+          STATUS_LABELS_TH[r1.status] || r1.status,
+          r1.status,
+          r1.remark || '',
+          s1.pdfFileName,
+          s1.savedAt,
+          r2?.lateMinutes ?? 0,
+          r2 ? STATUS_LABELS_TH[r2.status] || r2.status : '',
+          r2?.status ?? '',
         ]);
       }
     }
@@ -490,8 +589,11 @@ export async function syncAttendanceToGoogleSheet(params: {
       values: recordRows,
     });
 
-    // Individual day tabs for quick human viewing in Google Sheets (no position ID clutter)
-    for (const { snap, tabName } of dailyTabEntries) {
+    // Individual day tabs showing BOTH time formats side-by-side (no position ID clutter)
+    for (const { snap, secondarySnap, tabName } of dailyTabEntries) {
+      const secRecByKey = new Map(
+        secondarySnap.records.map((r) => [r.key, r])
+      );
       const dayRows: Array<Array<string | number>> = [
         [
           'ลำดับ',
@@ -500,21 +602,28 @@ export async function syncAttendanceToGoogleSheet(params: {
           'ตำแหน่ง',
           'เวลาเข้า',
           'เวลาออก',
-          'มาสาย (นาที)',
-          'สถานะ',
+          `มาสาย ${m1.time} (นาที)`,
+          `สถานะ (${m1.time})`,
+          `มาสาย ${m2.time} (นาที)`,
+          `สถานะ (${m2.time})`,
           'หมายเหตุ',
         ],
-        ...snap.records.map((r, idx) => [
-          idx + 1,
-          r.fullName || '',
-          r.employmentType || '',
-          r.positionTitle || '',
-          r.firstTime ?? '-',
-          r.lastTime ?? '-',
-          r.lateMinutes > 0 ? r.lateMinutes : 0,
-          STATUS_LABELS_TH[r.status] || r.status,
-          r.remark || '',
-        ]),
+        ...snap.records.map((r1, idx) => {
+          const r2 = secRecByKey.get(r1.key);
+          return [
+            idx + 1,
+            r1.fullName || '',
+            r1.employmentType || '',
+            r1.positionTitle || '',
+            r1.firstTime ?? '-',
+            r1.lastTime ?? '-',
+            r1.lateMinutes > 0 ? r1.lateMinutes : 0,
+            STATUS_LABELS_TH[r1.status] || r1.status,
+            r2 && r2.lateMinutes > 0 ? r2.lateMinutes : 0,
+            r2 ? STATUS_LABELS_TH[r2.status] || r2.status : '-',
+            r1.remark || '',
+          ];
+        }),
       ];
       valueData.push({
         range: `${escapeSheetNameForA1(tabName)}!A1`,

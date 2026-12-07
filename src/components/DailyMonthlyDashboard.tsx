@@ -1,15 +1,26 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Calendar,
   CalendarDays,
   CheckCircle2,
+  Clock,
   Download,
   ExternalLink,
+  Filter,
   FolderUp,
+  Lock,
+  Printer,
   Search,
   Trash2,
   Users,
 } from 'lucide-react';
-import type { AttendanceStatus, AuditMode } from '../types/attendance';
+import type {
+  AttendanceRules,
+  AttendanceStatus,
+  AuditMode,
+  MorningRuleSlot,
+} from '../types/attendance';
 import {
   computeMonthlyRollups,
   formatThaiMonthLabel,
@@ -20,9 +31,28 @@ import {
   exportMonthlyReportToExcel,
   exportSingleDaySnapshotToExcel,
 } from '../utils/exporter';
+import { getMorningSlotMeta } from '../utils/matcher';
+import {
+  WEEK_OPTIONS,
+  formatWeekFilterLabel,
+  getWeekOfMonthFromDateKey,
+  type WeekFilterValue,
+} from '../utils/dateCalendar';
+import type { LateAlertConfig, PublicHoliday } from '../utils/adminSettings';
+import {
+  MiniMonthCalendar,
+  type CalendarDayMeta,
+} from './MiniMonthCalendar';
 
 interface DailyMonthlyDashboardProps {
   snapshots: DailyAuditSnapshot[];
+  primarySnapshots: DailyAuditSnapshot[];
+  secondarySnapshots: DailyAuditSnapshot[];
+  holidays: PublicHoliday[];
+  lateAlertConfig: LateAlertConfig;
+  isAdminLocked: boolean;
+  rules: AttendanceRules;
+  onSelectMorningSlot: (slot: MorningRuleSlot) => void;
   auditMode: AuditMode;
   activeDateKey: string | null;
   masterExcelFileName: string;
@@ -32,12 +62,20 @@ interface DailyMonthlyDashboardProps {
   onOpenDaySnapshot: (snapshot: DailyAuditSnapshot) => void;
   onDeleteDaySnapshot: (dateKey: string) => void;
   onSaveCurrentDay: () => void;
+  onPrintMonthlyReport: (args: {
+    periodTitle: string;
+    primarySnapshots: DailyAuditSnapshot[];
+    primaryRollups: EmployeeMonthlyRollup[];
+    secondarySnapshots: DailyAuditSnapshot[];
+    secondaryRollups: EmployeeMonthlyRollup[];
+  }) => void;
+  onOpenSetup: () => void;
   canSaveCurrentDay: boolean;
   currentDayLabel: string;
 }
 
 type TableViewMode = 'summary' | 'matrix';
-type PersonFilter = 'all' | 'has_late' | 'has_absent' | 'perfect';
+type PersonFilter = 'all' | 'alert_late' | 'has_late' | 'has_absent' | 'perfect';
 
 function getAbsentDays(emp: EmployeeMonthlyRollup): number {
   return emp.incompleteScanCount + emp.noScanCount + emp.notInPdfCount;
@@ -126,6 +164,13 @@ function renderMatrixCell(
 
 export function DailyMonthlyDashboard({
   snapshots,
+  primarySnapshots,
+  secondarySnapshots,
+  holidays,
+  lateAlertConfig,
+  isAdminLocked,
+  rules,
+  onSelectMorningSlot,
   auditMode,
   activeDateKey,
   masterExcelFileName,
@@ -135,10 +180,15 @@ export function DailyMonthlyDashboard({
   onOpenDaySnapshot,
   onDeleteDaySnapshot,
   onSaveCurrentDay,
+  onPrintMonthlyReport,
+  onOpenSetup,
   canSaveCurrentDay,
   currentDayLabel,
 }: DailyMonthlyDashboardProps) {
   const isMorning = auditMode === 'morning';
+  const m1 = getMorningSlotMeta(rules, 'primary');
+  const m2 = getMorningSlotMeta(rules, 'secondary');
+  const activeMeta = getMorningSlotMeta(rules, rules.activeMorningSlot);
   const batchInputRef = useRef<HTMLInputElement>(null);
 
   const availableMonths = useMemo(() => {
@@ -147,21 +197,145 @@ export function DailyMonthlyDashboard({
   }, [snapshots]);
 
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
+  const [selectedWeek, setSelectedWeek] = useState<WeekFilterValue>('all');
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [calendarMonth, setCalendarMonth] = useState<string>(
+    () => availableMonths[0] ?? ''
+  );
   const [tableView, setTableView] = useState<TableViewMode>('summary');
   const [personFilter, setPersonFilter] = useState<PersonFilter>('all');
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [positionFilter, setPositionFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
+  const effectiveSelectedMonth = useMemo(() => {
+    if (selectedMonth === 'all') return 'all';
+    return availableMonths.includes(selectedMonth) ? selectedMonth : 'all';
+  }, [availableMonths, selectedMonth]);
+
+  const effectiveCalendarMonth = useMemo(() => {
+    if (calendarMonth) return calendarMonth;
+    if (effectiveSelectedMonth !== 'all') return effectiveSelectedMonth;
+    return availableMonths[0] ?? '';
+  }, [availableMonths, calendarMonth, effectiveSelectedMonth]);
+
+  const monthOnlySnapshots = useMemo(() => {
+    if (effectiveSelectedMonth === 'all') return snapshots;
+    return snapshots.filter((s) => s.monthKey === effectiveSelectedMonth);
+  }, [snapshots, effectiveSelectedMonth]);
+
+  const weekCounts = useMemo(() => {
+    const map: Record<1 | 2 | 3 | 4 | 5, number> = {
+      1: 0,
+      2: 0,
+      3: 0,
+      4: 0,
+      5: 0,
+    };
+    for (const s of monthOnlySnapshots) {
+      map[getWeekOfMonthFromDateKey(s.dateKey)]++;
+    }
+    return map;
+  }, [monthOnlySnapshots]);
+
   const monthSnapshots = useMemo(() => {
-    if (selectedMonth === 'all') return snapshots;
-    return snapshots.filter((s) => s.monthKey === selectedMonth);
-  }, [snapshots, selectedMonth]);
+    if (selectedWeek === 'all') return monthOnlySnapshots;
+    return monthOnlySnapshots.filter(
+      (s) => getWeekOfMonthFromDateKey(s.dateKey) === selectedWeek
+    );
+  }, [monthOnlySnapshots, selectedWeek]);
+
+  const primaryMonthSnapshots = useMemo(() => {
+    const byMonth =
+      effectiveSelectedMonth === 'all'
+        ? primarySnapshots
+        : primarySnapshots.filter((s) => s.monthKey === effectiveSelectedMonth);
+    if (selectedWeek === 'all') return byMonth;
+    return byMonth.filter(
+      (s) => getWeekOfMonthFromDateKey(s.dateKey) === selectedWeek
+    );
+  }, [primarySnapshots, effectiveSelectedMonth, selectedWeek]);
+
+  const secondaryMonthSnapshots = useMemo(() => {
+    const byMonth =
+      effectiveSelectedMonth === 'all'
+        ? secondarySnapshots
+        : secondarySnapshots.filter(
+            (s) => s.monthKey === effectiveSelectedMonth
+          );
+    if (selectedWeek === 'all') return byMonth;
+    return byMonth.filter(
+      (s) => getWeekOfMonthFromDateKey(s.dateKey) === selectedWeek
+    );
+  }, [secondarySnapshots, effectiveSelectedMonth, selectedWeek]);
+
+  const snapshotByDateKey = useMemo(
+    () => new Map(snapshots.map((s) => [s.dateKey, s])),
+    [snapshots]
+  );
+
+  const calendarDayMetaMap = useMemo(() => {
+    const map = new Map<string, CalendarDayMeta>();
+    for (const s of snapshots) {
+      map.set(s.dateKey, {
+        dateKey: s.dateKey,
+        thaiDateLabel: s.thaiDateLabel,
+        lateCount: s.late,
+        missingCount: s.incompleteScan + s.noScan,
+        onTimeCount: s.onTime,
+      });
+    }
+    return map;
+  }, [snapshots]);
+
+  const primaryByDate = useMemo(
+    () => new Map(primaryMonthSnapshots.map((s) => [s.dateKey, s])),
+    [primaryMonthSnapshots]
+  );
+  const secondaryByDate = useMemo(
+    () => new Map(secondaryMonthSnapshots.map((s) => [s.dateKey, s])),
+    [secondaryMonthSnapshots]
+  );
 
   const rollups = useMemo(
     () => computeMonthlyRollups(monthSnapshots),
     [monthSnapshots]
   );
+  const primaryRollups = useMemo(
+    () => computeMonthlyRollups(primaryMonthSnapshots),
+    [primaryMonthSnapshots]
+  );
+  const secondaryRollups = useMemo(
+    () => computeMonthlyRollups(secondaryMonthSnapshots),
+    [secondaryMonthSnapshots]
+  );
+
+  const dualPeriodStats = useMemo(() => {
+    const calc = (list: DailyAuditSnapshot[], rlist: EmployeeMonthlyRollup[]) => {
+      let slots = 0;
+      let onTime = 0;
+      let late = 0;
+      for (const d of list) {
+        slots += d.totalExcel;
+        onTime += d.onTime;
+        late += d.late;
+      }
+      return {
+        avgOnTimeRate: slots ? Math.round((onTime / slots) * 1000) / 10 : 0,
+        totalLate: late,
+        uniqueLatePeople: rlist.filter((r) => r.lateCount > 0).length,
+      };
+    };
+    return {
+      primary: calc(primaryMonthSnapshots, primaryRollups),
+      secondary: calc(secondaryMonthSnapshots, secondaryRollups),
+    };
+  }, [
+    primaryMonthSnapshots,
+    primaryRollups,
+    secondaryMonthSnapshots,
+    secondaryRollups,
+  ]);
 
   // Employment type cumulative breakdown across the selected period
   const typeSummary = useMemo(() => {
@@ -214,30 +388,78 @@ export function DailyMonthlyDashboard({
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
   }, [rollups, typeFilter]);
 
+  const isLateAlertMatch = (r: EmployeeMonthlyRollup): boolean => {
+    if (!lateAlertConfig.enabled) return false;
+    return (
+      r.lateCount >= lateAlertConfig.maxLateCountPerMonth ||
+      r.totalLateMinutes >= lateAlertConfig.maxLateMinutesPerMonth
+    );
+  };
+
+  const primaryAlertCount = useMemo(
+    () =>
+      lateAlertConfig.enabled
+        ? primaryRollups.filter(
+            (r) =>
+              r.lateCount >= lateAlertConfig.maxLateCountPerMonth ||
+              r.totalLateMinutes >= lateAlertConfig.maxLateMinutesPerMonth
+          ).length
+        : 0,
+    [primaryRollups, lateAlertConfig]
+  );
+
+  const secondaryAlertCount = useMemo(
+    () =>
+      lateAlertConfig.enabled
+        ? secondaryRollups.filter(
+            (r) =>
+              r.lateCount >= lateAlertConfig.maxLateCountPerMonth ||
+              r.totalLateMinutes >= lateAlertConfig.maxLateMinutesPerMonth
+          ).length
+        : 0,
+    [secondaryRollups, lateAlertConfig]
+  );
+
   // Filter counts for person table
   const filterCounts = useMemo(() => {
+    let alertLate = 0;
     let hasLate = 0;
     let hasAbsent = 0;
     let perfect = 0;
     for (const r of rollups) {
       const absent = getAbsentDays(r);
+      if (
+        lateAlertConfig.enabled &&
+        (r.lateCount >= lateAlertConfig.maxLateCountPerMonth ||
+          r.totalLateMinutes >= lateAlertConfig.maxLateMinutesPerMonth)
+      ) {
+        alertLate++;
+      }
       if (r.lateCount > 0) hasLate++;
       if (absent > 0) hasAbsent++;
       if (r.lateCount === 0 && absent === 0 && r.onTimeDays > 0) perfect++;
     }
     return {
       all: rollups.length,
+      alertLate,
       hasLate,
       hasAbsent,
       perfect,
     };
-  }, [rollups]);
+  }, [rollups, lateAlertConfig]);
 
   const filteredRollups = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return rollups
       .filter((r) => {
         const absent = getAbsentDays(r);
+        if (personFilter === 'alert_late') {
+          const hit =
+            lateAlertConfig.enabled &&
+            (r.lateCount >= lateAlertConfig.maxLateCountPerMonth ||
+              r.totalLateMinutes >= lateAlertConfig.maxLateMinutesPerMonth);
+          if (!hit) return false;
+        }
         if (personFilter === 'has_late' && r.lateCount === 0) return false;
         if (personFilter === 'has_absent' && absent === 0) return false;
         if (
@@ -261,7 +483,7 @@ export function DailyMonthlyDashboard({
         return true;
       })
       .sort((a, b) => {
-        if (personFilter === 'has_late') {
+        if (personFilter === 'has_late' || personFilter === 'alert_late') {
           return (
             b.lateCount - a.lateCount ||
             b.totalLateMinutes - a.totalLateMinutes ||
@@ -280,7 +502,14 @@ export function DailyMonthlyDashboard({
           a.fullName.localeCompare(b.fullName, 'th')
         );
       });
-  }, [rollups, personFilter, typeFilter, positionFilter, searchQuery]);
+  }, [
+    rollups,
+    personFilter,
+    typeFilter,
+    positionFilter,
+    searchQuery,
+    lateAlertConfig,
+  ]);
 
   const totals = useMemo(() => {
     const days = monthSnapshots.length;
@@ -319,12 +548,17 @@ export function DailyMonthlyDashboard({
     };
   }, [monthSnapshots, filterCounts.hasLate]);
 
-  const monthTitle =
-    selectedMonth === 'all'
+  const baseMonthTitle =
+    effectiveSelectedMonth === 'all'
       ? availableMonths.length === 1
         ? formatThaiMonthLabel(availableMonths[0])
         : 'ทุกเดือนที่บันทึกไว้'
-      : formatThaiMonthLabel(selectedMonth);
+      : formatThaiMonthLabel(effectiveSelectedMonth);
+
+  const monthTitle =
+    selectedWeek === 'all'
+      ? baseMonthTitle
+      : `${baseMonthTitle} · ${formatWeekFilterLabel(selectedWeek)}`;
 
   return (
     <div className="space-y-6">
@@ -371,24 +605,6 @@ export function DailyMonthlyDashboard({
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap shrink-0">
-            {availableMonths.length > 1 && (
-              <select
-                aria-label="เลือกเดือนที่ต้องการดู"
-                value={selectedMonth}
-                onChange={(e) => setSelectedMonth(e.target.value)}
-                className="px-3.5 py-2 text-xs bg-white/18 text-white border border-white/30 rounded-2xl focus:outline-none focus:ring-2 focus:ring-white/40"
-              >
-                <option value="all" className="text-slate-900">
-                  ทุกเดือน ({snapshots.length} วัน)
-                </option>
-                {availableMonths.map((m) => (
-                  <option key={m} value={m} className="text-slate-900">
-                    {formatThaiMonthLabel(m)}
-                  </option>
-                ))}
-              </select>
-            )}
-
             <label
               className={`clay-btn-yellow inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer select-none ${
                 isBatchImporting ? 'opacity-60 pointer-events-none' : ''
@@ -435,15 +651,309 @@ export function DailyMonthlyDashboard({
                   monthSnapshots,
                   rollups,
                   monthTitle,
-                  auditMode
+                  auditMode,
+                  {
+                    rules,
+                    primarySnapshots: primaryMonthSnapshots,
+                    primaryRollups,
+                    secondarySnapshots: secondaryMonthSnapshots,
+                    secondaryRollups,
+                  }
                 )
               }
               className="clay-btn-white inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold disabled:opacity-40 whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>ส่งออก Excel</span>
+              <span>ส่งออก Excel 2 รูปแบบ</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={monthSnapshots.length === 0}
+              onClick={() =>
+                onPrintMonthlyReport({
+                  periodTitle: monthTitle,
+                  primarySnapshots: primaryMonthSnapshots,
+                  primaryRollups,
+                  secondarySnapshots: secondaryMonthSnapshots,
+                  secondaryRollups,
+                })
+              }
+              className="clay-btn-white inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold disabled:opacity-40 whitespace-nowrap shrink-0"
+            >
+              <Printer className="w-3.5 h-3.5 text-[#1D6FEB]" />
+              <span>พิมพ์รายงาน A4</span>
             </button>
           </div>
+        </div>
+      </section>
+
+      {/* Month, Week Filter, Quick Date Jump Dropdown & Mini Month Calendar */}
+      {snapshots.length > 0 && (
+        <section
+          aria-label="ตัวกรองเดือน สัปดาห์ และปฏิทินเลือกวันที่"
+          className="clay-card p-5 space-y-3"
+        >
+          <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {/* Month Selector */}
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor="dash-month-select"
+                  className="text-xs font-semibold text-[#123866] whitespace-nowrap"
+                >
+                  เลือกเดือน:
+                </label>
+                <select
+                  id="dash-month-select"
+                  aria-label="เลือกเดือนที่ต้องการดู"
+                  value={effectiveSelectedMonth}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setSelectedMonth(next);
+                    setSelectedWeek('all');
+                    if (next !== 'all') setCalendarMonth(next);
+                  }}
+                  className="clay-input px-3 py-1.5 text-xs font-medium min-w-[175px]"
+                >
+                  <option value="all">ทุกเดือน ({snapshots.length} วัน)</option>
+                  {availableMonths.map((m) => {
+                    const cnt = snapshots.filter((s) => s.monthKey === m).length;
+                    return (
+                      <option key={m} value={m}>
+                        {formatThaiMonthLabel(m)} ({cnt} วัน)
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              {/* 1-Click Jump to Any Specific Date Dropdown */}
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor="dash-date-jump"
+                  className="text-xs font-semibold text-[#123866] whitespace-nowrap"
+                >
+                  เปิดดูวันที่:
+                </label>
+                <select
+                  id="dash-date-jump"
+                  aria-label="กระโดดไปเปิดดูวันที่ต้องการ"
+                  defaultValue=""
+                  onChange={(e) => {
+                    const dk = e.target.value;
+                    if (!dk) return;
+                    const target = snapshotByDateKey.get(dk);
+                    if (target) onOpenDaySnapshot(target);
+                    e.target.value = '';
+                  }}
+                  className="clay-input px-3 py-1.5 text-xs font-mono tabular-nums min-w-[225px]"
+                >
+                  <option value="">
+                    — เลือกวันที่เพื่อเปิดดูทันที ({monthSnapshots.length} วัน) —
+                  </option>
+                  {monthSnapshots.map((d) => (
+                    <option key={d.dateKey} value={d.dateKey}>
+                      {d.thaiDateLabel} — ทันเวลา {d.onTime} · สาย {d.late}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setCalendarOpen((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap self-start xl:self-auto ${
+                calendarOpen ? 'clay-btn-primary' : 'clay-btn-yellow'
+              }`}
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              <span>
+                {calendarOpen ? 'ซ่อนปฏิทินเดือน' : 'เปิดปฏิทินเลือกวัน'}
+              </span>
+            </button>
+          </div>
+
+          {/* Week Filter Row */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#2B588C]">
+              <Filter className="w-3.5 h-3.5 text-[#1D6FEB]" />
+              <span>กรองช่วงสัปดาห์:</span>
+            </div>
+            <div
+              role="group"
+              aria-label="กรองแดชบอร์ดตามสัปดาห์"
+              className="inline-flex flex-wrap items-center gap-1 p-1 clay-track"
+            >
+              <button
+                type="button"
+                onClick={() => setSelectedWeek('all')}
+                className={`px-2.5 py-1 text-xs font-medium transition-all whitespace-nowrap ${
+                  selectedWeek === 'all'
+                    ? 'clay-tab-active font-semibold'
+                    : 'text-[#315D8D] hover:text-[#123866]'
+                }`}
+              >
+                ทุกสัปดาห์ ({monthOnlySnapshots.length})
+              </button>
+              {WEEK_OPTIONS.map((w) => {
+                const count = weekCounts[w.value];
+                return (
+                  <button
+                    key={w.value}
+                    type="button"
+                    disabled={count === 0}
+                    onClick={() => setSelectedWeek(w.value)}
+                    className={`px-2.5 py-1 text-xs font-mono tabular-nums transition-all whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+                      selectedWeek === w.value
+                        ? 'clay-tab-active font-semibold'
+                        : 'text-[#315D8D] hover:text-[#123866]'
+                    }`}
+                  >
+                    {w.shortLabel} · {count}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {calendarOpen && effectiveCalendarMonth && (
+            <MiniMonthCalendar
+              monthKey={effectiveCalendarMonth}
+              availableMonths={availableMonths}
+              dayMetaByDateKey={calendarDayMetaMap}
+              holidays={holidays}
+              activeDateKey={activeDateKey}
+              highlightedWeek={selectedWeek}
+              onChangeMonth={setCalendarMonth}
+              onSelectDateKey={(dk) => {
+                const target = snapshotByDateKey.get(dk);
+                if (target) {
+                  setCalendarOpen(false);
+                  onOpenDaySnapshot(target);
+                }
+              }}
+              onClose={() => setCalendarOpen(false)}
+            />
+          )}
+        </section>
+      )}
+
+      {/* Dual Morning Time Format Switcher & Comparison Cards */}
+      <section className="clay-card p-5 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5">
+          <h3 className="font-display text-sm font-semibold text-[#123866] flex items-center gap-2">
+            <Clock className="w-4 h-4 text-[#237CF0]" />
+            <span>
+              เลือกรูปแบบรายงานตามเกณฑ์เวลาที่แอดมินกำหนด (กำลังดู: {activeMeta.shortLabel})
+            </span>
+          </h3>
+          <span className="text-[11px] text-[#557DA8]">
+            คลิกการ์ดเพื่อสลับดูสถิติรายวันและรายเดือนของแต่ละเกณฑ์ · การส่งออก Excel จะรวมครบทั้ง 2 รูปแบบ
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          <button
+            type="button"
+            onClick={() => onSelectMorningSlot('primary')}
+            className={`text-left p-4 transition-all ${
+              rules.activeMorningSlot === 'primary'
+                ? 'clay-mint-card-active'
+                : 'clay-mint-card'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-display text-sm font-semibold text-emerald-950 truncate">
+                  {m1.label}
+                </div>
+                <div className="text-[11px] font-mono text-emerald-900/80 tabular-nums">
+                  เกณฑ์เข้างานไม่เกิน {m1.time} น.
+                </div>
+              </div>
+              <span
+                className={`text-[11px] font-semibold px-2.5 py-1 rounded-xl border whitespace-nowrap ${
+                  rules.activeMorningSlot === 'primary'
+                    ? 'bg-emerald-600 text-white border-emerald-700'
+                    : 'bg-white/90 text-emerald-800 border-emerald-300'
+                }`}
+              >
+                {rules.activeMorningSlot === 'primary' ? 'กำลังแสดงผล' : 'สลับดูรูปแบบนี้'}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-emerald-300/70 text-xs">
+              <div className="rounded-xl bg-white/90 border border-emerald-300/80 px-2.5 py-1.5">
+                <div className="text-[10px] text-emerald-800">ทันเวลาเฉลี่ย</div>
+                <div className="font-mono font-bold text-emerald-700 tabular-nums">
+                  {dualPeriodStats.primary.avgOnTimeRate}%
+                </div>
+              </div>
+              <div className="rounded-xl bg-white/90 border border-amber-300/80 px-2.5 py-1.5">
+                <div className="text-[10px] text-amber-900">สายสะสม</div>
+                <div className="font-mono font-bold text-amber-800 tabular-nums">
+                  {dualPeriodStats.primary.totalLate} ครั้ง
+                </div>
+              </div>
+              <div className="rounded-xl bg-white/90 border border-sky-300/80 px-2.5 py-1.5">
+                <div className="text-[10px] text-[#4C7098]">คนเคยสาย</div>
+                <div className="font-mono font-bold text-[#123866] tabular-nums">
+                  {dualPeriodStats.primary.uniqueLatePeople} คน
+                </div>
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectMorningSlot('secondary')}
+            className={`text-left p-4 transition-all ${
+              rules.activeMorningSlot === 'secondary'
+                ? 'clay-yellow-card-active'
+                : 'clay-yellow-card'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-display text-sm font-semibold text-amber-950 truncate">
+                  {m2.label}
+                </div>
+                <div className="text-[11px] font-mono text-amber-900/80 tabular-nums">
+                  เกณฑ์เข้างานไม่เกิน {m2.time} น.
+                </div>
+              </div>
+              <span
+                className={`text-[11px] font-semibold px-2.5 py-1 rounded-xl border whitespace-nowrap ${
+                  rules.activeMorningSlot === 'secondary'
+                    ? 'bg-amber-600 text-white border-amber-700'
+                    : 'bg-white/90 text-amber-900 border-amber-300'
+                }`}
+              >
+                {rules.activeMorningSlot === 'secondary' ? 'กำลังแสดงผล' : 'สลับดูรูปแบบนี้'}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-amber-300/80 text-xs">
+              <div className="rounded-xl bg-white/90 border border-emerald-300/80 px-2.5 py-1.5">
+                <div className="text-[10px] text-emerald-800">ทันเวลาเฉลี่ย</div>
+                <div className="font-mono font-bold text-emerald-700 tabular-nums">
+                  {dualPeriodStats.secondary.avgOnTimeRate}%
+                </div>
+              </div>
+              <div className="rounded-xl bg-white/90 border border-amber-300/80 px-2.5 py-1.5">
+                <div className="text-[10px] text-amber-900">สายสะสม</div>
+                <div className="font-mono font-bold text-amber-800 tabular-nums">
+                  {dualPeriodStats.secondary.totalLate} ครั้ง
+                </div>
+              </div>
+              <div className="rounded-xl bg-white/90 border border-sky-300/80 px-2.5 py-1.5">
+                <div className="text-[10px] text-[#4C7098]">คนเคยสาย</div>
+                <div className="font-mono font-bold text-[#123866] tabular-nums">
+                  {dualPeriodStats.secondary.uniqueLatePeople} คน
+                </div>
+              </div>
+            </div>
+          </button>
         </div>
       </section>
 
@@ -566,14 +1076,14 @@ export function DailyMonthlyDashboard({
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-1.5 mt-3 pt-3 border-t border-sky-100 text-xs">
-                    <div className="rounded-xl bg-[#E7FCEB]/90 px-2 py-1.5">
+                  <div className="grid grid-cols-3 gap-1.5 mt-3 pt-3 border-t border-sky-200/80 text-xs">
+                    <div className="rounded-xl bg-[#E7FCEB]/90 border border-emerald-300/80 px-2 py-1.5">
                       <div className="text-[10px] text-emerald-800/85">ทันเวลา</div>
                       <div className="font-mono font-semibold text-emerald-700 tabular-nums mt-0.5">
                         {g.onTimeDays}
                       </div>
                     </div>
-                    <div className="rounded-xl bg-[#FEF7CA]/90 px-2 py-1.5">
+                    <div className="rounded-xl bg-[#FEF7CA]/90 border border-amber-300/80 px-2 py-1.5">
                       <div className="text-[10px] text-amber-900/85">มาสาย</div>
                       <div
                         className={`font-mono font-semibold tabular-nums mt-0.5 ${
@@ -583,7 +1093,7 @@ export function DailyMonthlyDashboard({
                         {g.lateCount}
                       </div>
                     </div>
-                    <div className="rounded-xl bg-[#EDF5FF]/90 px-2 py-1.5">
+                    <div className="rounded-xl bg-[#EDF5FF]/90 border border-sky-300/80 px-2 py-1.5">
                       <div className="text-[10px] text-[#4C7098]">ไม่มา</div>
                       <div
                         className={`font-mono font-semibold tabular-nums mt-0.5 ${
@@ -734,21 +1244,36 @@ export function DailyMonthlyDashboard({
                           <button
                             type="button"
                             onClick={() =>
-                              exportSingleDaySnapshotToExcel(day, auditMode)
+                              exportSingleDaySnapshotToExcel(day, auditMode, {
+                                rules,
+                                primarySnapshot:
+                                  primaryByDate.get(day.dateKey) ?? day,
+                                secondarySnapshot:
+                                  secondaryByDate.get(day.dateKey) ?? day,
+                              })
                             }
-                            title={`ดาวน์โหลด Excel เฉพาะวันที่ ${day.thaiDateLabel}`}
+                            title={`ดาวน์โหลด Excel 2 รูปแบบ (${m1.time} & ${m2.time}) เฉพาะวันที่ ${day.thaiDateLabel}`}
                             className="clay-btn-emerald inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold whitespace-nowrap"
                           >
                             <Download className="w-3 h-3" />
-                            <span>Excel วันนี้</span>
+                            <span>Excel 2 แบบ</span>
                           </button>
                           <button
                             type="button"
                             aria-label={`ลบข้อมูลวันที่ ${day.thaiDateLabel}`}
+                            title={
+                              isAdminLocked
+                                ? 'ล็อกโดยแอดมิน (คลิกเพื่อกรอก PIN ปลดล็อกก่อนลบ)'
+                                : `ลบข้อมูลวันที่ ${day.thaiDateLabel}`
+                            }
                             onClick={() => onDeleteDaySnapshot(day.dateKey)}
-                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-colors"
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-colors inline-flex items-center gap-0.5"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            {isAdminLocked ? (
+                              <Lock className="w-3.5 h-3.5 text-amber-600" />
+                            ) : (
+                              <Trash2 className="w-3.5 h-3.5" />
+                            )}
                           </button>
                         </div>
                       </td>
@@ -760,6 +1285,79 @@ export function DailyMonthlyDashboard({
           </div>
         )}
       </section>
+
+      {/* Monthly Cumulative Late Alert Banner (Feature 4) */}
+      {monthSnapshots.length > 0 &&
+        lateAlertConfig.enabled &&
+        (filterCounts.alertLate > 0 ||
+          primaryAlertCount > 0 ||
+          secondaryAlertCount > 0) && (
+          <section
+            role="status"
+            aria-label="แจ้งเตือนเกณฑ์มาสายสะสมประจำเดือน"
+            className="clay-amber-panel p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-amber-100 border-2 border-amber-400 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5 text-amber-800" />
+              </div>
+              <div className="space-y-1">
+                <div className="font-display text-sm font-semibold text-amber-950">
+                  แจ้งเตือนบุคลากรมาสายสะสมเกินเกณฑ์ประจำเดือน ({activeMeta.time} น.: พบ{' '}
+                  <span className="font-mono tabular-nums text-rose-700 font-bold">
+                    {filterCounts.alertLate}
+                  </span>{' '}
+                  คน)
+                </div>
+                <p className="text-xs text-amber-900/90 leading-relaxed">
+                  เกณฑ์เตือนปัจจุบัน: มาสายตั้งแต่{' '}
+                  <strong className="font-mono tabular-nums">
+                    {lateAlertConfig.maxLateCountPerMonth}
+                  </strong>{' '}
+                  ครั้ง หรือสายสะสมตั้งแต่{' '}
+                  <strong className="font-mono tabular-nums">
+                    {lateAlertConfig.maxLateMinutesPerMonth}
+                  </strong>{' '}
+                  นาที · เปรียบเทียบ 2 เกณฑ์: เกณฑ์ {m1.time} น. ={' '}
+                  <strong className="font-mono tabular-nums">
+                    {primaryAlertCount}
+                  </strong>{' '}
+                  คน · เกณฑ์ {m2.time} น. ={' '}
+                  <strong className="font-mono tabular-nums">
+                    {secondaryAlertCount}
+                  </strong>{' '}
+                  คน
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <button
+                type="button"
+                onClick={() =>
+                  setPersonFilter((prev) =>
+                    prev === 'alert_late' ? 'all' : 'alert_late'
+                  )
+                }
+                className="clay-btn-yellow inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold whitespace-nowrap"
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>
+                  {personFilter === 'alert_late'
+                    ? 'แสดงรายชื่อทั้งหมด'
+                    : `กรองดูเฉพาะผู้เข้าเกณฑ์เตือน (${filterCounts.alertLate})`}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenSetup}
+                className="clay-btn-white px-3 py-2 text-xs font-semibold whitespace-nowrap"
+              >
+                ปรับเกณฑ์เตือน
+              </button>
+            </div>
+          </section>
+        )}
 
       {/* 5. Individual Cumulative Table & Daily Matrix (Focused on ชื่อ-สกุล · ประเภท · ตำแหน่ง — NO Position ID) */}
       {monthSnapshots.length > 0 && (
@@ -808,6 +1406,14 @@ export function DailyMonthlyDashboard({
                 {(
                   [
                     { id: 'all', label: `ทั้งหมด (${filterCounts.all})` },
+                    ...(lateAlertConfig.enabled && filterCounts.alertLate > 0
+                      ? [
+                          {
+                            id: 'alert_late' as PersonFilter,
+                            label: `เข้าเกณฑ์เตือน (${filterCounts.alertLate})`,
+                          },
+                        ]
+                      : []),
                     {
                       id: 'has_late',
                       label: `เคยมาสาย (${filterCounts.hasLate})`,
@@ -918,16 +1524,29 @@ export function DailyMonthlyDashboard({
                         ? Math.round((emp.onTimeDays / emp.totalDaysTracked) * 100)
                         : 0;
 
+                    const isAlert = isLateAlertMatch(emp);
                     return (
                       <tr
                         key={emp.key}
-                        className="transition-colors hover:bg-sky-50/40"
+                        className={`transition-colors ${
+                          isAlert
+                            ? 'bg-amber-50/70 hover:bg-amber-50'
+                            : 'hover:bg-sky-50/40'
+                        }`}
                       >
                         <td className="py-3 pl-5 pr-2 text-right font-mono text-slate-400 tabular-nums">
                           {idx + 1}
                         </td>
                         <td className="py-3 px-3 text-[13px] font-medium text-slate-900">
-                          {emp.fullName}
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span>{emp.fullName}</span>
+                            {isAlert && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-100 border border-rose-300 text-rose-800 text-[10px] font-semibold whitespace-nowrap">
+                                <AlertTriangle className="w-3 h-3" />
+                                เข้าเกณฑ์เตือน
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-3 px-3 text-xs text-slate-700 whitespace-nowrap">
                           {emp.employmentType}

@@ -6,6 +6,7 @@ import {
   Clock,
   Copy,
   Download,
+  Printer,
   Search,
   Users,
   X,
@@ -14,17 +15,25 @@ import type {
   AttendanceRules,
   AttendanceSummary,
   MatchedAttendanceRecord,
+  MorningRuleSlot,
 } from '../types/attendance';
-import { getStatusLabel } from '../utils/matcher';
+import { getMorningSlotMeta, getStatusLabel } from '../utils/matcher';
+import { summarizeRemarkCategories } from '../utils/adminSettings';
 
 interface DailyBriefingCardProps {
   dateLabel: string;
   rules: AttendanceRules;
   records: MatchedAttendanceRecord[];
   summary: AttendanceSummary;
+  primarySummary: AttendanceSummary;
+  secondarySummary: AttendanceSummary;
+  onSelectMorningSlot: (slot: MorningRuleSlot) => void;
   copiedBriefing: boolean;
+  copiedDualBriefing: boolean;
   onCopyBriefing: () => void;
+  onCopyDualBriefing: () => void;
   onExportDailyExcel: () => void;
+  onPrintDailyReport: () => void;
   onFilterTableLate: () => void;
   onFilterTableMissingMorning: () => void;
 }
@@ -64,13 +73,24 @@ export function DailyBriefingCard({
   rules,
   records,
   summary,
+  primarySummary,
+  secondarySummary,
+  onSelectMorningSlot,
   copiedBriefing,
+  copiedDualBriefing,
   onCopyBriefing,
+  onCopyDualBriefing,
   onExportDailyExcel,
+  onPrintDailyReport,
   onFilterTableLate,
   onFilterTableMissingMorning,
 }: DailyBriefingCardProps) {
   const isMorning = rules.auditMode === 'morning';
+  const m1 = getMorningSlotMeta(rules, 'primary');
+  const m2 = getMorningSlotMeta(rules, 'secondary');
+  const activeMeta = getMorningSlotMeta(rules, rules.activeMorningSlot);
+  const remarkStats = useMemo(() => summarizeRemarkCategories(records), [records]);
+
   const [groupView, setGroupView] = useState<GroupViewMode>('type');
   const [expandedType, setExpandedType] = useState<string | null>(null);
   const [memberFilter, setMemberFilter] = useState<MemberQuickFilter>('all');
@@ -144,6 +164,23 @@ export function DailyBriefingCard({
       ? Math.round((summary.onTime / summary.totalExcel) * 100)
       : 0;
 
+  const primaryAbsent =
+    primarySummary.incompleteScan +
+    primarySummary.noScan +
+    primarySummary.notInPdf;
+  const secondaryAbsent =
+    secondarySummary.incompleteScan +
+    secondarySummary.noScan +
+    secondarySummary.notInPdf;
+  const primaryOnTimeRate =
+    primarySummary.totalExcel > 0
+      ? Math.round((primarySummary.onTime / primarySummary.totalExcel) * 100)
+      : 0;
+  const secondaryOnTimeRate =
+    secondarySummary.totalExcel > 0
+      ? Math.round((secondarySummary.onTime / secondarySummary.totalExcel) * 100)
+      : 0;
+
   const activeTypeMembers = useMemo(() => {
     if (!expandedType) return [];
     const list = recordsByType.get(expandedType) ?? [];
@@ -188,8 +225,8 @@ export function DailyBriefingCard({
           <div className="space-y-1.5">
             <div className="text-[11px] font-medium text-sky-100 tracking-wide">
               {isMorning
-                ? `สรุปรายงานเวลาเข้างานภาคเช้า · เกณฑ์ไม่เกิน ${rules.workStart} น.`
-                : `สรุปรายงานเวลาปฏิบัติงานครบวัน · ${rules.workStart} – ${rules.workEnd} น.`}
+                ? `${activeMeta.label} · เกณฑ์ไม่เกิน ${activeMeta.time} น.`
+                : `${activeMeta.label} · ${activeMeta.time} – ${rules.workEnd} น.`}
             </div>
             <h2 className="font-display text-xl sm:text-[22px] font-semibold tracking-tight text-white">
               สรุปแจ้งรับทราบประจำวันที่{' '}
@@ -235,24 +272,57 @@ export function DailyBriefingCard({
                 </strong>{' '}
                 คน
               </span>
+              {remarkStats.explainedCount > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-white/35">
+                    ·
+                  </span>
+                  <span className="text-emerald-100">
+                    ระบุเหตุผลแล้ว{' '}
+                    <strong className="font-mono text-white tabular-nums">
+                      {remarkStats.explainedCount}
+                    </strong>{' '}
+                    คน (ลา {remarkStats.leaveCount} · ไปราชการ{' '}
+                    {remarkStats.officialDutyCount})
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 flex-wrap shrink-0">
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
             <button
               type="button"
-              onClick={onCopyBriefing}
-              className="clay-btn-yellow inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold whitespace-nowrap"
+              onClick={onCopyDualBriefing}
+              className="clay-btn-yellow inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold whitespace-nowrap"
             >
-              {copiedBriefing ? (
+              {copiedDualBriefing ? (
                 <>
                   <Check className="w-3.5 h-3.5 text-emerald-700" />
-                  <span className="text-emerald-800">คัดลอกข้อความแล้ว</span>
+                  <span className="text-emerald-800">คัดลอกครบ 2 รูปแบบแล้ว</span>
                 </>
               ) : (
                 <>
                   <Copy className="w-3.5 h-3.5" />
-                  <span>คัดลอกสรุปส่ง LINE / อีเมล</span>
+                  <span>คัดลอกสรุป 2 รูปแบบ ({m1.time} &amp; {m2.time})</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onCopyBriefing}
+              className="clay-btn-white inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold whitespace-nowrap"
+            >
+              {copiedBriefing ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-700" />
+                  <span className="text-emerald-800">คัดลอกแล้ว</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>เฉพาะ {activeMeta.time} น.</span>
                 </>
               )}
             </button>
@@ -263,7 +333,16 @@ export function DailyBriefingCard({
               className="clay-btn-emerald inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>รายงาน Excel วัน {dateLabel}</span>
+              <span>Excel 2 รูปแบบ</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onPrintDailyReport}
+              className="clay-btn-white inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold whitespace-nowrap"
+            >
+              <Printer className="w-3.5 h-3.5 text-[#1D6FEB]" />
+              <span>พิมพ์รายงาน A4</span>
             </button>
           </div>
         </div>
@@ -271,6 +350,127 @@ export function DailyBriefingCard({
 
       {/* Body Content */}
       <div className="p-5 lg:p-6 space-y-6">
+        {/* Dual Morning Start-Time Report Switcher & Side-by-Side Comparison */}
+        <div className="space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+            <h3 className="font-display text-xs font-semibold text-[#143254] flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-[#2279F0]" />
+              <span>เปรียบเทียบและสลับดูรายงานทั้ง 2 รูปแบบเวลาเข้างาน (คลิกที่การ์ดเพื่อสลับ)</span>
+            </h3>
+            <span className="text-[11px] text-[#486B94]">
+              รายงานทุกส่วน (สรุปกลุ่ม, รายชื่อสาย, ตาราง, Excel, Google Sheets) รองรับทั้ง 2 เกณฑ์
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            {/* Format 1 Card */}
+            <button
+              type="button"
+              onClick={() => onSelectMorningSlot('primary')}
+              className={`text-left p-4 transition-all ${
+                rules.activeMorningSlot === 'primary'
+                  ? 'clay-mint-card-active'
+                  : 'clay-mint-card'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-display text-sm font-semibold text-emerald-950 truncate">
+                    {m1.label}
+                  </div>
+                  <div className="text-[11px] text-emerald-900/80 font-mono tabular-nums">
+                    เกณฑ์เข้างานไม่เกิน {m1.time} น.
+                  </div>
+                </div>
+                <span
+                  className={`text-[11px] font-semibold px-2.5 py-1 rounded-xl border whitespace-nowrap ${
+                    rules.activeMorningSlot === 'primary'
+                      ? 'bg-emerald-600 text-white border-emerald-700'
+                      : 'bg-white/90 text-emerald-800 border-emerald-300'
+                  }`}
+                >
+                  {rules.activeMorningSlot === 'primary' ? 'กำลังแสดงผล' : 'สลับดูรูปแบบนี้'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-emerald-300/70 text-xs">
+                <div className="rounded-xl bg-white/90 border border-emerald-300/80 px-2.5 py-1.5">
+                  <div className="text-[10px] text-emerald-800">ทันเวลา</div>
+                  <div className="font-mono font-bold text-emerald-700 tabular-nums">
+                    {primarySummary.onTime}{' '}
+                    <span className="text-[10px] font-normal">({primaryOnTimeRate}%)</span>
+                  </div>
+                </div>
+                <div className="rounded-xl bg-white/90 border border-amber-300/80 px-2.5 py-1.5">
+                  <div className="text-[10px] text-amber-900">มาสาย</div>
+                  <div className="font-mono font-bold text-amber-800 tabular-nums">
+                    {primarySummary.late} คน
+                  </div>
+                </div>
+                <div className="rounded-xl bg-white/90 border border-sky-300/80 px-2.5 py-1.5">
+                  <div className="text-[10px] text-[#4C7098]">ไม่มา/ไม่สแกน</div>
+                  <div className="font-mono font-bold text-rose-600 tabular-nums">
+                    {primaryAbsent} คน
+                  </div>
+                </div>
+              </div>
+            </button>
+
+            {/* Format 2 Card */}
+            <button
+              type="button"
+              onClick={() => onSelectMorningSlot('secondary')}
+              className={`text-left p-4 transition-all ${
+                rules.activeMorningSlot === 'secondary'
+                  ? 'clay-yellow-card-active'
+                  : 'clay-yellow-card'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-display text-sm font-semibold text-amber-950 truncate">
+                    {m2.label}
+                  </div>
+                  <div className="text-[11px] text-amber-900/80 font-mono tabular-nums">
+                    เกณฑ์เข้างานไม่เกิน {m2.time} น.
+                  </div>
+                </div>
+                <span
+                  className={`text-[11px] font-semibold px-2.5 py-1 rounded-xl border whitespace-nowrap ${
+                    rules.activeMorningSlot === 'secondary'
+                      ? 'bg-amber-600 text-white border-amber-700'
+                      : 'bg-white/90 text-amber-900 border-amber-300'
+                  }`}
+                >
+                  {rules.activeMorningSlot === 'secondary' ? 'กำลังแสดงผล' : 'สลับดูรูปแบบนี้'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-amber-300/80 text-xs">
+                <div className="rounded-xl bg-white/90 border border-emerald-300/80 px-2.5 py-1.5">
+                  <div className="text-[10px] text-emerald-800">ทันเวลา</div>
+                  <div className="font-mono font-bold text-emerald-700 tabular-nums">
+                    {secondarySummary.onTime}{' '}
+                    <span className="text-[10px] font-normal">({secondaryOnTimeRate}%)</span>
+                  </div>
+                </div>
+                <div className="rounded-xl bg-white/90 border border-amber-300/80 px-2.5 py-1.5">
+                  <div className="text-[10px] text-amber-900">มาสาย</div>
+                  <div className="font-mono font-bold text-amber-800 tabular-nums">
+                    {secondarySummary.late} คน
+                  </div>
+                </div>
+                <div className="rounded-xl bg-white/90 border border-sky-300/80 px-2.5 py-1.5">
+                  <div className="text-[10px] text-[#4C7098]">ไม่มา/ไม่สแกน</div>
+                  <div className="font-mono font-bold text-rose-600 tabular-nums">
+                    {secondaryAbsent} คน
+                  </div>
+                </div>
+              </div>
+            </button>
+          </div>
+        </div>
+
         {/* Section 1: Daily Breakdown by Employment Type (Default) or Position Title */}
         {summary.byEmploymentType.length > 0 && (
           <div className="space-y-4">

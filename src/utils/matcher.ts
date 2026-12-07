@@ -5,6 +5,7 @@ import type {
   ExcelEmployee,
   MatchedAttendanceRecord,
   MatchMethod,
+  MorningRuleSlot,
   PdfEmployee,
   PdfParseResult,
   PositionSummaryRow,
@@ -12,9 +13,16 @@ import type {
 } from '../types/attendance';
 import { computeNameSimilarity } from './thaiPdfDecoder';
 
+const RULES_STORAGE_KEY = 'hr_attendance_rules_v2';
+
 export const DEFAULT_RULES: AttendanceRules = {
   auditMode: 'morning',
   workStart: '08:30',
+  morningStartPrimary: '08:30',
+  morningStartPrimaryLabel: 'แบบที่ 1 (เวลาปกติ 08:30 น.)',
+  morningStartSecondary: '08:40',
+  morningStartSecondaryLabel: 'แบบที่ 2 (เวลาผ่อนผัน 08:40 น.)',
+  activeMorningSlot: 'primary',
   workEnd: '16:30',
   morningCutoff: '12:00',
   lateGraceMinutes: 0,
@@ -22,6 +30,129 @@ export const DEFAULT_RULES: AttendanceRules = {
   minWorkMinutes: 480,
   enableFlexGovernmentHours: false,
 };
+
+function sanitizeTimeHHMM(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  return /^\d{2}:\d{2}$/.test(trimmed) ? trimmed : fallback;
+}
+
+export function normalizeAttendanceRules(
+  raw?: Partial<AttendanceRules> | null
+): AttendanceRules {
+  const merged = { ...DEFAULT_RULES, ...(raw ?? {}) };
+  const morningStartPrimary = sanitizeTimeHHMM(
+    merged.morningStartPrimary,
+    DEFAULT_RULES.morningStartPrimary
+  );
+  const morningStartSecondary = sanitizeTimeHHMM(
+    merged.morningStartSecondary,
+    DEFAULT_RULES.morningStartSecondary
+  );
+  const activeMorningSlot: MorningRuleSlot =
+    merged.activeMorningSlot === 'secondary' ? 'secondary' : 'primary';
+
+  const workStart =
+    activeMorningSlot === 'secondary'
+      ? morningStartSecondary
+      : morningStartPrimary;
+
+  return {
+    auditMode: merged.auditMode === 'full_day' ? 'full_day' : 'morning',
+    workStart,
+    morningStartPrimary,
+    morningStartPrimaryLabel:
+      (merged.morningStartPrimaryLabel || '').trim() ||
+      `แบบที่ 1 (เวลา ${morningStartPrimary} น.)`,
+    morningStartSecondary,
+    morningStartSecondaryLabel:
+      (merged.morningStartSecondaryLabel || '').trim() ||
+      `แบบที่ 2 (เวลา ${morningStartSecondary} น.)`,
+    activeMorningSlot,
+    workEnd: sanitizeTimeHHMM(merged.workEnd, DEFAULT_RULES.workEnd),
+    morningCutoff: sanitizeTimeHHMM(
+      merged.morningCutoff,
+      DEFAULT_RULES.morningCutoff
+    ),
+    lateGraceMinutes: Math.max(0, Number(merged.lateGraceMinutes) || 0),
+    earlyLeaveGraceMinutes: Math.max(
+      0,
+      Number(merged.earlyLeaveGraceMinutes) || 0
+    ),
+    minWorkMinutes: Math.max(60, Number(merged.minWorkMinutes) || 480),
+    enableFlexGovernmentHours: Boolean(merged.enableFlexGovernmentHours),
+  };
+}
+
+export function buildRulesForMorningSlot(
+  rules: AttendanceRules,
+  slot: MorningRuleSlot
+): AttendanceRules {
+  const normalized = normalizeAttendanceRules(rules);
+  const slotTime =
+    slot === 'secondary'
+      ? normalized.morningStartSecondary
+      : normalized.morningStartPrimary;
+  return {
+    ...normalized,
+    activeMorningSlot: slot,
+    workStart: slotTime,
+  };
+}
+
+export function getMorningSlotMeta(
+  rules: AttendanceRules,
+  slot: MorningRuleSlot
+): {
+  slot: MorningRuleSlot;
+  index: 1 | 2;
+  time: string;
+  timeDot: string;
+  label: string;
+  shortLabel: string;
+} {
+  const normalized = normalizeAttendanceRules(rules);
+  if (slot === 'secondary') {
+    const time = normalized.morningStartSecondary;
+    return {
+      slot: 'secondary',
+      index: 2,
+      time,
+      timeDot: time.replace(':', '.'),
+      label: normalized.morningStartSecondaryLabel,
+      shortLabel: `แบบที่ 2 (${time} น.)`,
+    };
+  }
+  const time = normalized.morningStartPrimary;
+  return {
+    slot: 'primary',
+    index: 1,
+    time,
+    timeDot: time.replace(':', '.'),
+    label: normalized.morningStartPrimaryLabel,
+    shortLabel: `แบบที่ 1 (${time} น.)`,
+  };
+}
+
+export function loadSavedRules(): AttendanceRules {
+  try {
+    const raw = window.localStorage.getItem(RULES_STORAGE_KEY);
+    if (!raw) return DEFAULT_RULES;
+    const parsed = JSON.parse(raw) as Partial<AttendanceRules>;
+    return normalizeAttendanceRules(parsed);
+  } catch {
+    return DEFAULT_RULES;
+  }
+}
+
+export function saveRulesToStorage(rules: AttendanceRules): void {
+  try {
+    const normalized = normalizeAttendanceRules(rules);
+    window.localStorage.setItem(RULES_STORAGE_KEY, JSON.stringify(normalized));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export function timeToMinutes(hhmm: string | null): number | null {
   if (!hhmm) return null;
