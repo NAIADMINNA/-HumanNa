@@ -70,6 +70,7 @@ export interface EmployeeMonthlyRollup {
 
 const ARCHIVE_STORAGE_KEY = 'hr_attendance_daily_archive_v1';
 const MASTER_EXCEL_STORAGE_KEY = 'hr_attendance_master_excel_v1';
+const ARCHIVE_CLEARED_KEY = 'hr_attendance_archive_cleared_by_admin_v1';
 
 export function normalizeDateKey(rawDate: string): {
   dateKey: string;
@@ -359,6 +360,39 @@ export function deleteDailySnapshot(
   const next = existing.filter((d) => d.dateKey !== dateKey);
   saveDailyArchive(next);
   return next;
+}
+
+export function clearAllDailySnapshots(): DailyAuditSnapshot[] {
+  saveDailyArchive([]);
+  return [];
+}
+
+export function isArchiveClearedByAdmin(): boolean {
+  try {
+    return window.localStorage.getItem(ARCHIVE_CLEARED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markArchiveClearedByAdmin(cleared: boolean): void {
+  try {
+    if (cleared) {
+      window.localStorage.setItem(ARCHIVE_CLEARED_KEY, '1');
+    } else {
+      window.localStorage.removeItem(ARCHIVE_CLEARED_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function clearMasterRosterFromStorage(): void {
+  try {
+    window.localStorage.removeItem(MASTER_EXCEL_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export function saveMasterRosterToStorage(

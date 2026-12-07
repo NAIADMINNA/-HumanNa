@@ -11,6 +11,7 @@ import {
   Loader2,
   LogOut,
   SlidersHorizontal,
+  Trash2,
   X,
 } from 'lucide-react';
 import { GoogleGLogo } from './GoogleDriveSyncCard';
@@ -46,6 +47,7 @@ interface SidebarProps {
   onGoogleSignIn: () => void;
   onSaveToDrive: () => void;
   onSignOutDrive: () => void;
+  onClearWorkspace?: () => void;
 }
 
 export function Sidebar({
@@ -71,6 +73,7 @@ export function Sidebar({
   onGoogleSignIn,
   onSaveToDrive,
   onSignOutDrive,
+  onClearWorkspace,
 }: SidebarProps) {
   const mainNav: Array<{
     id: AppView;
@@ -306,50 +309,73 @@ export function Sidebar({
           )}
         </div>
 
-        {/* Active Dataset Summary */}
-        <div className="clay-mint-card p-4 space-y-3 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold text-emerald-800">
-              ชุดข้อมูลที่กำลังตรวจสอบ
-            </span>
-            <span className="w-2.5 h-2.5 rounded-full bg-amber-300 ring-2 ring-white shadow-xs shrink-0" aria-hidden="true" />
-          </div>
-
-          <div className="space-y-2.5 text-[#254973]">
-            <div className="flex items-start gap-2.5">
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 mt-0.5 shrink-0" />
-              <div className="min-w-0">
-                <div className="font-medium text-[#123764] truncate" title={excelFileName}>
-                  {excelFileName}
-                </div>
-                <div className="text-[11px] text-emerald-800/80 tabular-nums">
-                  รายชื่ออ้างอิง {totalExcel} คน
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-start gap-2.5">
-              <FileText className="w-3.5 h-3.5 text-[#237CF0] mt-0.5 shrink-0" />
-              <div className="min-w-0">
-                <div className="font-medium text-[#123764] truncate" title={pdfFileName}>
-                  {pdfFileName}
-                </div>
-                <div className="text-[11px] text-emerald-800/80 tabular-nums">
-                  ข้อมูลสแกน {totalPdf} คน
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {reportDateRange && (
-            <div className="pt-2.5 border-t border-emerald-200/70 text-[11px] text-emerald-800/85 flex items-center justify-between">
-              <span>รอบรายงาน</span>
-              <span className="font-mono text-[#7A4B06] bg-[#FEF3B8] px-2 py-0.5 rounded-lg font-semibold tabular-nums">
-                {reportDateRange}
+        {/* Active Dataset Summary (hidden automatically when Drive / local archive is empty) */}
+        {(totalPdf > 0 || savedDaysCount > 0) && (
+          <div className="clay-mint-card p-4 space-y-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-emerald-800">
+                ชุดข้อมูลที่กำลังตรวจสอบ
               </span>
+              {onClearWorkspace ? (
+                <button
+                  type="button"
+                  onClick={onClearWorkspace}
+                  title="ล้างข้อมูลที่ค้างในหน้าจอนี้ (สิทธิ์แอดมิน)"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/80 hover:bg-rose-50 text-[10px] font-semibold text-rose-600 hover:text-rose-700 border border-rose-200/70 transition-colors cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-2.5 h-2.5" />
+                  <span>ล้างข้อมูล</span>
+                </button>
+              ) : (
+                <span
+                  className="w-2.5 h-2.5 rounded-full bg-amber-300 ring-2 ring-white shadow-xs shrink-0"
+                  aria-hidden="true"
+                />
+              )}
             </div>
-          )}
-        </div>
+
+            <div className="space-y-2.5 text-[#254973]">
+              <div className="flex items-start gap-2.5">
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 mt-0.5 shrink-0" />
+                <div className="min-w-0">
+                  <div
+                    className="font-medium text-[#123764] truncate"
+                    title={excelFileName || 'ยังไม่มีไฟล์รายชื่อ'}
+                  >
+                    {excelFileName || 'ยังไม่มีไฟล์รายชื่อ'}
+                  </div>
+                  <div className="text-[11px] text-emerald-800/80 tabular-nums">
+                    รายชื่ออ้างอิง {totalExcel} คน
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2.5">
+                <FileText className="w-3.5 h-3.5 text-[#237CF0] mt-0.5 shrink-0" />
+                <div className="min-w-0">
+                  <div
+                    className="font-medium text-[#123764] truncate"
+                    title={pdfFileName || 'ยังไม่มีไฟล์รายงานเวลา PDF'}
+                  >
+                    {pdfFileName || 'ยังไม่มีไฟล์รายงานเวลา PDF'}
+                  </div>
+                  <div className="text-[11px] text-emerald-800/80 tabular-nums">
+                    ข้อมูลสแกน {totalPdf} คน
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {reportDateRange && (
+              <div className="pt-2.5 border-t border-emerald-200/70 text-[11px] text-emerald-800/85 flex items-center justify-between">
+                <span>รอบรายงาน</span>
+                <span className="font-mono text-[#7A4B06] bg-[#FEF3B8] px-2 py-0.5 rounded-lg font-semibold tabular-nums">
+                  {reportDateRange}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -48,8 +48,11 @@ interface GoogleDriveSyncCardProps {
   onRefreshList: () => void;
   onSaveWorkspaceToDrive: () => void;
   onLoadLatestFromDrive: () => void;
+  isAdminLocked?: boolean;
   onLoadSpecificFile: (file: SavedDriveFile) => void;
   onRequestDeleteFile: (file: SavedDriveFile) => void;
+  onRequestDeleteAllFiles: () => void;
+  onClearLocalCache?: () => void;
 }
 
 export function GoogleGLogo({ className = 'w-[18px] h-[18px]' }: { className?: string }) {
@@ -156,8 +159,11 @@ export function GoogleDriveSyncCard({
   onRefreshList,
   onSaveWorkspaceToDrive,
   onLoadLatestFromDrive,
+  isAdminLocked = false,
   onLoadSpecificFile,
   onRequestDeleteFile,
+  onRequestDeleteAllFiles,
+  onClearLocalCache,
 }: GoogleDriveSyncCardProps) {
   const [isEditingFolder, setIsEditingFolder] = useState(false);
   const [folderInput, setFolderInput] = useState(
@@ -433,7 +439,7 @@ export function GoogleDriveSyncCard({
 
           {/* Saved Files List */}
           <div className="clay-ice-panel p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 font-semibold text-[#123866]">
                 <FolderOpen className="w-4 h-4 text-[#237CF0]" />
                 <span>
@@ -441,18 +447,49 @@ export function GoogleDriveSyncCard({
                   {driveFiles.length} รายการ)
                 </span>
               </div>
-              <span className="text-[11px] text-[#557DA8]">
-                เรียงจากอัปเดตล่าสุด
-              </span>
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <span className="text-[11px] text-[#557DA8]">
+                  เรียงจากอัปเดตล่าสุด
+                </span>
+                {!isAdminLocked && driveFiles.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isDriveBusy}
+                    onClick={onRequestDeleteAllFiles}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold transition-colors disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>ลบไฟล์ที่บันทึกทั้งหมด ({driveFiles.length})</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {driveFiles.length === 0 ? (
-              <div className="py-6 text-center text-xs text-[#557DA8]">
-                ยังไม่มีไฟล์ในโฟลเดอร์นี้ — อัปโหลดไฟล์แล้วกดปุ่ม{' '}
-                <strong className="text-[#143254]">
-                  เก็บไฟล์ลง Drive + บันทึกลง Google Sheets
-                </strong>{' '}
-                เพื่อสร้างฐานข้อมูล Google Sheets และเก็บไฟล์ต้นฉบับไว้ทันที
+              <div className="py-5 space-y-3 text-center text-xs text-[#557DA8]">
+                <div>
+                  ยังไม่มีไฟล์ในโฟลเดอร์นี้ — อัปโหลดไฟล์แล้วกดปุ่ม{' '}
+                  <strong className="text-[#143254]">
+                    เก็บไฟล์ลง Drive + บันทึกลง Google Sheets
+                  </strong>{' '}
+                  เพื่อสร้างฐานข้อมูล Google Sheets และเก็บไฟล์ต้นฉบับไว้ทันที
+                </div>
+                {!isAdminLocked && savedDaysCount > 0 && onClearLocalCache && (
+                  <div className="mx-auto max-w-lg rounded-2xl bg-amber-50 border border-amber-300 px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-left">
+                    <span className="text-amber-950 text-[11px] leading-snug">
+                      พบข้อมูลแคชค้างอยู่ในเบราว์เซอร์{' '}
+                      <strong className="font-mono">{savedDaysCount}</strong> วันทำการ (ทั้งที่ใน Drive ไม่มีไฟล์แล้ว)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onClearLocalCache}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>ล้างแคชในเครื่อง ({savedDaysCount} วัน)</span>
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="divide-y divide-sky-100/90">
@@ -522,16 +559,18 @@ export function GoogleDriveSyncCard({
                           <CloudDownload className="w-3.5 h-3.5" />
                           <span>โหลดมาใช้งาน</span>
                         </button>
-                        <button
-                          type="button"
-                          disabled={isDriveBusy}
-                          onClick={() => onRequestDeleteFile(file)}
-                          aria-label={`ลบไฟล์ ${file.name}`}
-                          className="clay-btn-white inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:text-rose-700 disabled:opacity-50 whitespace-nowrap"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>ลบ</span>
-                        </button>
+                        {!isAdminLocked && (
+                          <button
+                            type="button"
+                            disabled={isDriveBusy}
+                            onClick={() => onRequestDeleteFile(file)}
+                            aria-label={`ลบไฟล์ ${file.name}`}
+                            className="clay-btn-white inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:text-rose-700 disabled:opacity-50 whitespace-nowrap"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>ลบ</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   );

@@ -29,9 +29,13 @@ import {
 import type { User } from 'firebase/auth';
 import {
   buildDailySnapshot,
+  clearAllDailySnapshots,
+  clearMasterRosterFromStorage,
   deleteDailySnapshot,
+  isArchiveClearedByAdmin,
   loadDailyArchive,
   loadMasterRosterFromStorage,
+  markArchiveClearedByAdmin,
   normalizeDateKey,
   reevaluateDailySnapshot,
   saveDailyArchive,
@@ -188,8 +192,8 @@ export default function App() {
   const [isRunningAiOcr, setIsRunningAiOcr] = useState(false);
   const [isBatchImporting, setIsBatchImporting] = useState(false);
 
-  const [excelFileName, setExcelFileName] = useState('รายชื่อบุคลากร.csv');
-  const [pdfFileName, setPdfFileName] = useState('013_30.11.2569.pdf');
+  const [excelFileName, setExcelFileName] = useState('');
+  const [pdfFileName, setPdfFileName] = useState('');
 
   const [selectedDate, setSelectedDate] = useState('');
   const [rules, setRules] = useState<AttendanceRules>(() => loadSavedRules());
@@ -246,6 +250,7 @@ export default function App() {
   });
   const [driveFolderName, setDriveFolderName] = useState<string | null>(null);
   const [driveFiles, setDriveFiles] = useState<SavedDriveFile[]>([]);
+  const [hasUnsavedLocalUpload, setHasUnsavedLocalUpload] = useState(false);
   const [autoPromptAfterUpload, setAutoPromptAfterUpload] = useState(true);
   const [confirmModal, setConfirmModal] = useState<ConfirmModalConfig | null>(null);
 
@@ -298,6 +303,12 @@ export default function App() {
   useEffect(() => {
     saveRetiredEmployees(retiredEmployees);
   }, [retiredEmployees]);
+
+  useEffect(() => {
+    if (dailySnapshots.length > 0) {
+      markArchiveClearedByAdmin(false);
+    }
+  }, [dailySnapshots.length]);
 
   const requestAdminUnlock = useCallback((afterUnlock?: () => void) => {
     setPendingProtectedAction(() => afterUnlock ?? null);
@@ -356,6 +367,99 @@ export default function App() {
     setIsLoading(true);
     setErrorMessage(null);
     try {
+      // On initial page load (forceSample === false), never inject phantom sample CSV/PDF files.
+      // Restore only real locally saved data if present, otherwise start cleanly empty.
+      if (!forceSample) {
+        if (isArchiveClearedByAdmin()) {
+          setExcelEmployees([]);
+          setExcelBuffer(null);
+          setExcelFileName('');
+          setPdfResult(null);
+          setPdfBuffer(null);
+          setPdfFileName('');
+          setSelectedDate('');
+          setConfirmedIds({});
+          setRemarks({});
+          setIsLoading(false);
+          return;
+        }
+
+        const savedRoster = loadMasterRosterFromStorage();
+        const savedArchive = loadDailyArchive();
+
+        if (savedRoster && savedRoster.employees.length > 0) {
+          setExcelEmployees(savedRoster.employees);
+          setExcelFileName(savedRoster.fileName);
+        } else if (savedArchive.length > 0) {
+          const latest = savedArchive[savedArchive.length - 1];
+          const derivedRoster: ExcelEmployee[] = latest.records.map((r, idx) => ({
+            rowIndex: idx + 1,
+            positionId: r.resolvedId || '',
+            fullName: r.fullName,
+            normalizedName: normalizeThaiName(r.fullName),
+            positionTitle: r.positionTitle || '',
+            employmentType: normalizeEmploymentType(r.employmentType),
+            rawEmploymentType: r.employmentType,
+          }));
+          setExcelEmployees(derivedRoster);
+          setExcelFileName(
+            derivedRoster.length > 0 ? 'ทะเบียนบุคลากร (จากคลังในเครื่อง)' : ''
+          );
+        } else {
+          setExcelEmployees([]);
+          setExcelFileName('');
+        }
+
+        if (savedArchive.length > 0) {
+          const latest = savedArchive[savedArchive.length - 1];
+          const restoredRemarks: Record<string, string> = {};
+          const syntheticEmployees: PdfEmployee[] = [];
+          for (const rec of latest.records) {
+            if (rec.remark) restoredRemarks[rec.key] = rec.remark;
+            if (rec.status !== 'not_in_pdf' && rec.resolvedId) {
+              syntheticEmployees.push({
+                employeeId: rec.resolvedId,
+                rawName: rec.fullName,
+                decodedName: rec.fullName,
+                normalizedName: normalizeThaiName(rec.fullName),
+                pageNumber: 1,
+                punches: [
+                  {
+                    date: latest.rawDate,
+                    firstTime: rec.firstTime,
+                    lastTime: rec.lastTime,
+                    pageNumber: 1,
+                  },
+                ],
+              });
+            }
+          }
+          setPdfResult({
+            reportTitle: `รายงานข้อมูลดิบ ${latest.thaiDateLabel}`,
+            dateRange: latest.thaiDateLabel,
+            pageCount: 1,
+            employees: syntheticEmployees,
+            availableDates: [latest.rawDate],
+            crossPageFixedCount: 0,
+          });
+          setPdfBuffer(null);
+          setPdfFileName(latest.pdfFileName);
+          setSelectedDate(latest.rawDate);
+          setRemarks(restoredRemarks);
+        } else {
+          setPdfResult(null);
+          setPdfBuffer(null);
+          setPdfFileName('');
+          setSelectedDate('');
+          setRemarks({});
+        }
+        setConfirmedIds({});
+        setIsLoading(false);
+        return;
+      }
+
+      markArchiveClearedByAdmin(false);
+
       const [excelResp, pdfResp] = await Promise.all([
         fetch(SAMPLE_EXCEL_URL),
         fetch(SAMPLE_PDF_URL),
@@ -372,15 +476,8 @@ export default function App() {
         pdfResp.arrayBuffer(),
       ]);
 
-      const savedRoster = !forceSample ? loadMasterRosterFromStorage() : null;
-      const parsedExcel =
-        savedRoster && savedRoster.employees.length > 0
-          ? savedRoster.employees
-          : parseExcelBuffer(excelBuf, 'รายชื่อบุคลากร.csv');
-      const resolvedExcelName =
-        savedRoster && savedRoster.employees.length > 0
-          ? savedRoster.fileName
-          : 'รายชื่อบุคลากร_ตัวอย่าง.csv';
+      const parsedExcel = parseExcelBuffer(excelBuf, 'รายชื่อบุคลากร.csv');
+      const resolvedExcelName = 'รายชื่อบุคลากร_ตัวอย่าง.csv';
 
       const parsedPdf = await parseAttendancePdf(pdfBuf);
       const firstDate = parsedPdf.availableDates[0] ?? '';
@@ -397,13 +494,9 @@ export default function App() {
       setConfirmedIds({});
       setRemarks({});
 
-      // Ensure the real attached sample date (30/11/2569) is synced in the daily archive if empty or forced
       setDailySnapshots((prev) => {
         const { dateKey } = normalizeDateKey(firstDate);
         const existing = prev.find((d) => d.dateKey === dateKey);
-        if (!forceSample && prev.length > 0 && existing) {
-          return prev;
-        }
         const preservedRemarks: Record<string, string> = {};
         if (existing) {
           for (const rec of existing.records) {
@@ -462,6 +555,80 @@ export default function App() {
     }
     setErrorMessage(err instanceof Error ? err.message : fallback);
   }, []);
+
+  const syncActiveWorkspaceAfterSnapshotsChange = useCallback(
+    (nextSnapshots: DailyAuditSnapshot[], forceReloadLatest = false) => {
+      if (nextSnapshots.length === 0) {
+        setPdfResult(null);
+        setPdfBuffer(null);
+        setPdfFileName('');
+        setSelectedDate('');
+        setRemarks({});
+        setConfirmedIds({});
+        setStatusFilter('all');
+        setHasUnsavedLocalUpload(false);
+        markArchiveClearedByAdmin(true);
+        return;
+      }
+
+      const currentDateKey = selectedDate
+        ? normalizeDateKey(selectedDate).dateKey
+        : null;
+      const stillExists =
+        currentDateKey &&
+        nextSnapshots.some((s) => s.dateKey === currentDateKey);
+
+      if (!stillExists || forceReloadLatest) {
+        const latest = nextSnapshots[nextSnapshots.length - 1];
+        const restoredRemarks: Record<string, string> = {};
+        const syntheticEmployees: PdfEmployee[] = [];
+        for (const rec of latest.records) {
+          if (rec.remark) restoredRemarks[rec.key] = rec.remark;
+          if (rec.status !== 'not_in_pdf' && rec.resolvedId) {
+            syntheticEmployees.push({
+              employeeId: rec.resolvedId,
+              rawName: rec.fullName,
+              decodedName: rec.fullName,
+              normalizedName: normalizeThaiName(rec.fullName),
+              pageNumber: 1,
+              punches: [
+                {
+                  date: latest.rawDate,
+                  firstTime: rec.firstTime,
+                  lastTime: rec.lastTime,
+                  pageNumber: 1,
+                },
+              ],
+            });
+          }
+        }
+        setPdfResult({
+          reportTitle: `รายงานข้อมูลดิบ ${latest.thaiDateLabel}`,
+          dateRange: latest.thaiDateLabel,
+          pageCount: 1,
+          employees: syntheticEmployees,
+          availableDates: [latest.rawDate],
+          crossPageFixedCount: 0,
+        });
+        setPdfBuffer(null);
+        setPdfFileName(latest.pdfFileName);
+        setSelectedDate(latest.rawDate);
+        setRemarks(restoredRemarks);
+        setStatusFilter('all');
+      }
+    },
+    [selectedDate]
+  );
+
+  const clearAllLocalWorkspaceData = useCallback(() => {
+    const cleared = clearAllDailySnapshots();
+    clearMasterRosterFromStorage();
+    setDailySnapshots(cleared);
+    setExcelEmployees([]);
+    setExcelBuffer(null);
+    setExcelFileName('');
+    syncActiveWorkspaceAfterSnapshotsChange(cleared, true);
+  }, [syncActiveWorkspaceAfterSnapshotsChange]);
 
   const openSaveConfirmation = useCallback(
     (params: {
@@ -568,6 +735,7 @@ export default function App() {
             );
             setDriveFolderName(refreshed.folder.name);
             setDriveFiles(refreshed.files);
+            setHasUnsavedLocalUpload(false);
             setConfirmModal(null);
 
             const folderLabel = refreshed.folder.name || activeFolderLabel;
@@ -657,11 +825,16 @@ export default function App() {
             );
           }
           if (sheetData.snapshots.length > 0) {
-            setDailySnapshots((prev) =>
-              mergeDailySnapshots(prev, sheetData.snapshots)
+            const sortedRemote = [...sheetData.snapshots].sort((a, b) =>
+              a.dateKey.localeCompare(b.dateKey)
             );
+            saveDailyArchive(sortedRemote);
+            setDailySnapshots(sortedRemote);
+            if (!latestPdf) {
+              syncActiveWorkspaceAfterSnapshotsChange(sortedRemote, true);
+            }
             restoredParts.push(
-              `บันทึกเวลาจาก Sheets (${sheetData.snapshots.length} วัน)`
+              `บันทึกเวลาจาก Sheets (${sortedRemote.length} วัน)`
             );
           }
         }
@@ -754,6 +927,7 @@ export default function App() {
         }
 
         if (restoredParts.length > 0) {
+          setHasUnsavedLocalUpload(false);
           showToast(
             `โหลดข้อมูลจาก Google Sheets / Drive สำเร็จ (${restoredParts.join(', ')})`
           );
@@ -764,7 +938,13 @@ export default function App() {
         setIsDriveBusy(false);
       }
     },
-    [excelEmployees, handleDriveError, rules, showToast]
+    [
+      excelEmployees,
+      handleDriveError,
+      rules,
+      showToast,
+      syncActiveWorkspaceAfterSnapshotsChange,
+    ]
   );
 
   const handleGoogleSignIn = useCallback(async () => {
@@ -784,6 +964,17 @@ export default function App() {
 
       if (files.length > 0) {
         await loadLatestFromDrive(accessToken, files, { silentIfEmpty: true });
+      } else if (
+        !hasUnsavedLocalUpload &&
+        (dailySnapshots.length > 0 ||
+          pdfResult !== null ||
+          excelEmployees.length > 0)
+      ) {
+        // Drive folder is empty and there is no freshly uploaded unsaved file -> clear all stale local cache so UI matches Drive
+        clearAllLocalWorkspaceData();
+        showToast(
+          `เชื่อมต่อโฟลเดอร์ "${folder.name}" (0 ไฟล์) — ล้างข้อมูลแคชค้างในเบราว์เซอร์ให้ตรงกับ Drive แล้ว`
+        );
       } else {
         showToast(
           `เชื่อมต่อโฟลเดอร์ "${folder.name}" บน Google Drive สำเร็จ พร้อมบันทึกไฟล์แล้ว`
@@ -797,7 +988,17 @@ export default function App() {
     } finally {
       setIsSigningInDrive(false);
     }
-  }, [handleDriveError, loadLatestFromDrive, showToast, targetDriveFolderId]);
+  }, [
+    clearAllLocalWorkspaceData,
+    dailySnapshots.length,
+    excelEmployees.length,
+    handleDriveError,
+    hasUnsavedLocalUpload,
+    loadLatestFromDrive,
+    pdfResult,
+    showToast,
+    targetDriveFolderId,
+  ]);
 
   const handleRefreshDriveFiles = useCallback(
     async (folderOverride?: string) => {
@@ -812,16 +1013,40 @@ export default function App() {
         );
         setDriveFolderName(folder.name);
         setDriveFiles(files);
-        showToast(
-          `อัปเดตรายการไฟล์ในโฟลเดอร์ "${folder.name}" แล้ว (${files.length} ไฟล์)`
-        );
+
+        if (
+          files.length === 0 &&
+          !hasUnsavedLocalUpload &&
+          (dailySnapshots.length > 0 ||
+            pdfResult !== null ||
+            excelEmployees.length > 0)
+        ) {
+          clearAllLocalWorkspaceData();
+          showToast(
+            `โฟลเดอร์ "${folder.name}" ไม่มีไฟล์ข้อมูล (0 ไฟล์) — ล้างข้อมูลแคชในหน้าจอให้ตรงกับ Drive แล้ว`
+          );
+        } else {
+          showToast(
+            `อัปเดตรายการไฟล์ในโฟลเดอร์ "${folder.name}" แล้ว (${files.length} ไฟล์)`
+          );
+        }
       } catch (err) {
         handleDriveError(err, 'ไม่สามารถดึงรายการไฟล์จาก Google Drive ได้');
       } finally {
         setIsDriveBusy(false);
       }
     },
-    [driveAccessToken, handleDriveError, showToast, targetDriveFolderId]
+    [
+      clearAllLocalWorkspaceData,
+      dailySnapshots.length,
+      driveAccessToken,
+      excelEmployees.length,
+      handleDriveError,
+      hasUnsavedLocalUpload,
+      pdfResult,
+      showToast,
+      targetDriveFolderId,
+    ]
   );
 
   const handleChangeDriveFolderId = useCallback(
@@ -1033,32 +1258,165 @@ export default function App() {
   const handleRequestDeleteDriveFile = useCallback(
     (file: SavedDriveFile) => {
       if (!driveAccessToken) return;
+      const openModal = () => {
+        const syncImpactNote =
+          file.role === 'google_sheet' || file.role === 'daily_archive'
+            ? 'หน้าระบบจะล้างคลังข้อมูลรายวันที่ซิงก์ไว้ให้ตรงกันทันที'
+            : file.role === 'attendance_pdf'
+            ? 'หน้าระบบจะลบข้อมูลวันที่มาจากไฟล์ PDF นี้ออกจากแดชบอร์ดทันที'
+            : 'หากเป็นไฟล์ทะเบียนรายชื่อที่ใช้อยู่ หน้าระบบจะปรับสถานะให้ตรงกันทันที';
+
+        setConfirmModal({
+          title: 'ยืนยันการลบไฟล์ออกจาก Google Drive',
+          description:
+            'การลบไฟล์นี้จะลบไฟล์ออกจาก Google Drive ของคุณทันที และปรับข้อมูลในหน้าระบบให้ตรงกันอัตโนมัติ',
+          details: [`ลบไฟล์ถาวร: ${file.name}`, syncImpactNote],
+          confirmLabel: 'ยืนยันลบไฟล์',
+          variant: 'danger',
+          onConfirm: async () => {
+            setIsDriveBusy(true);
+            setErrorMessage(null);
+            try {
+              await deleteDriveFile(driveAccessToken, file.id);
+              setDriveFiles((prev) => prev.filter((f) => f.id !== file.id));
+
+              // Immediately sync local system views to reflect the deleted file
+              if (file.role === 'google_sheet' || file.role === 'daily_archive') {
+                const cleared = clearAllDailySnapshots();
+                setDailySnapshots(cleared);
+                syncActiveWorkspaceAfterSnapshotsChange(cleared, true);
+              } else if (file.role === 'attendance_pdf') {
+                const remaining = dailySnapshots.filter(
+                  (d) => d.pdfFileName !== file.name
+                );
+                saveDailyArchive(remaining);
+                setDailySnapshots(remaining);
+                if (pdfFileName === file.name || remaining.length === 0) {
+                  syncActiveWorkspaceAfterSnapshotsChange(remaining, true);
+                }
+              } else if (file.role === 'master_excel' && excelFileName === file.name) {
+                setExcelEmployees([]);
+                setExcelBuffer(null);
+                setExcelFileName('');
+                clearMasterRosterFromStorage();
+              }
+
+              setConfirmModal(null);
+              showToast(`ลบไฟล์ "${file.name}" และอัปเดตหน้าระบบเรียบร้อยแล้ว`);
+            } catch (err) {
+              setConfirmModal(null);
+              handleDriveError(err, 'ไม่สามารถลบไฟล์ออกจาก Google Drive ได้');
+            } finally {
+              setIsDriveBusy(false);
+            }
+          },
+        });
+      };
+
+      if (isAdminLocked) {
+        requestAdminUnlock(openModal);
+        return;
+      }
+      openModal();
+    },
+    [
+      dailySnapshots,
+      driveAccessToken,
+      excelFileName,
+      handleDriveError,
+      isAdminLocked,
+      pdfFileName,
+      requestAdminUnlock,
+      showToast,
+      syncActiveWorkspaceAfterSnapshotsChange,
+    ]
+  );
+
+  const handleRequestDeleteAllDriveFiles = useCallback(() => {
+    if (!driveAccessToken || driveFiles.length === 0) return;
+
+    const openModal = () => {
+      const previewNames = driveFiles
+        .slice(0, 5)
+        .map((f) => `• ${f.name}`);
+      if (driveFiles.length > 5) {
+        previewNames.push(`• และอีก ${driveFiles.length - 5} ไฟล์`);
+      }
+      previewNames.push(
+        'หน้าระบบจะล้างข้อมูลรายวันและรีเซ็ตหน้าจอทั้งหมดให้ตรงกับ Drive ทันที'
+      );
+
       setConfirmModal({
-        title: 'ยืนยันการลบไฟล์ออกจาก Google Drive',
+        title: `ยืนยันลบไฟล์ที่บันทึกไว้ทั้งหมด (${driveFiles.length} ไฟล์)`,
         description:
-          'การลบไฟล์นี้จะลบไฟล์ออกจาก Google Drive ของคุณทันที และไม่สามารถกู้คืนได้จากแอปนี้',
-        details: [`ลบไฟล์ถาวร: ${file.name}`],
-        confirmLabel: 'ยืนยันลบไฟล์',
+          'สิทธิ์แอดมิน: ระบบจะลบไฟล์และ Google Sheets ที่บันทึกไว้ทั้งหมดในโฟลเดอร์ Google Drive นี้ออกถาวร พร้อมรีเซ็ตหน้าจอระบบให้เป็นค่าว่างทันที',
+        details: previewNames,
+        confirmLabel: `ยืนยันลบทั้งหมด (${driveFiles.length} ไฟล์)`,
         variant: 'danger',
         onConfirm: async () => {
           setIsDriveBusy(true);
           setErrorMessage(null);
+          const failedIds = new Set<string>();
+          let deletedCount = 0;
+          let deletedMasterExcel = false;
+
           try {
-            await deleteDriveFile(driveAccessToken, file.id);
-            setDriveFiles((prev) => prev.filter((f) => f.id !== file.id));
+            for (const f of driveFiles) {
+              try {
+                await deleteDriveFile(driveAccessToken, f.id);
+                deletedCount++;
+                if (f.role === 'master_excel') deletedMasterExcel = true;
+              } catch {
+                failedIds.add(f.id);
+              }
+            }
+
+            setDriveFiles((prev) => prev.filter((f) => failedIds.has(f.id)));
+
+            // Immediately sync & reset all local UI state (snapshots, PDF, and cached roster)
+            if (failedIds.size === 0 || deletedMasterExcel) {
+              clearAllLocalWorkspaceData();
+            } else {
+              const cleared = clearAllDailySnapshots();
+              setDailySnapshots(cleared);
+              syncActiveWorkspaceAfterSnapshotsChange(cleared, true);
+            }
+
             setConfirmModal(null);
-            showToast(`ลบไฟล์ "${file.name}" ออกจาก Google Drive แล้ว`);
+            if (failedIds.size > 0) {
+              showToast(
+                `ลบไฟล์สำเร็จ ${deletedCount} ไฟล์ (ลบไม่สำเร็จ ${failedIds.size} ไฟล์)`
+              );
+            } else {
+              showToast(
+                `ลบไฟล์ที่บันทึกไว้ทั้งหมด ${deletedCount} ไฟล์ และปรับหน้าระบบเรียบร้อยแล้ว`
+              );
+            }
           } catch (err) {
             setConfirmModal(null);
-            handleDriveError(err, 'ไม่สามารถลบไฟล์ออกจาก Google Drive ได้');
+            handleDriveError(err, 'เกิดข้อผิดพลาดระหว่างลบไฟล์ทั้งหมดใน Drive');
           } finally {
             setIsDriveBusy(false);
           }
         },
       });
-    },
-    [driveAccessToken, handleDriveError, showToast]
-  );
+    };
+
+    if (isAdminLocked) {
+      requestAdminUnlock(openModal);
+      return;
+    }
+    openModal();
+  }, [
+    clearAllLocalWorkspaceData,
+    driveAccessToken,
+    driveFiles,
+    handleDriveError,
+    isAdminLocked,
+    requestAdminUnlock,
+    showToast,
+    syncActiveWorkspaceAfterSnapshotsChange,
+  ]);
 
   const handleUploadExcel = useCallback(
     async (file: File) => {
@@ -1072,6 +1430,7 @@ export default function App() {
         setExcelBuffer(buf);
         setExcelMimeType(mimeType);
         setExcelFileName(file.name);
+        setHasUnsavedLocalUpload(true);
         setConfirmedIds({});
         saveMasterRosterToStorage(file.name, parsed);
         showToast(`อัปเดตทะเบียนรายชื่อหลักสำเร็จ (${parsed.length} รายการ)`);
@@ -1129,6 +1488,7 @@ export default function App() {
         setPdfBuffer(buf);
         setPdfExtractionMode('decoder');
         setPdfFileName(file.name);
+        setHasUnsavedLocalUpload(true);
         setSelectedDate(firstDate);
         setRemarks({});
 
@@ -1136,6 +1496,7 @@ export default function App() {
         let updatedArchive = dailySnapshots;
         const uploadedDateKeys: string[] = [];
         if (excelEmployees.length > 0 && parsed.availableDates.length > 0) {
+          markArchiveClearedByAdmin(false);
           for (const d of parsed.availableDates) {
             const matched = matchAttendanceData(
               excelEmployees,
@@ -1465,6 +1826,7 @@ export default function App() {
 
   const handleSaveCurrentDay = useCallback(() => {
     if (!matchResult || !pdfResult || !selectedDate) return;
+    markArchiveClearedByAdmin(false);
     const snap = buildDailySnapshot(
       selectedDate,
       pdfFileName,
@@ -1527,8 +1889,10 @@ export default function App() {
   const handleDeleteDaySnapshot = useCallback(
     (dateKey: string) => {
       const performDelete = () => {
-        setDailySnapshots((prev) => deleteDailySnapshot(prev, dateKey));
-        showToast('ลบข้อมูลวันที่เลือกออกจากคลังประวัติแล้ว');
+        const next = deleteDailySnapshot(dailySnapshots, dateKey);
+        setDailySnapshots(next);
+        syncActiveWorkspaceAfterSnapshotsChange(next);
+        showToast('ลบข้อมูลวันที่เลือกและปรับหน้าระบบเรียบร้อยแล้ว');
       };
       if (isAdminLocked) {
         requestAdminUnlock(performDelete);
@@ -1536,7 +1900,98 @@ export default function App() {
       }
       performDelete();
     },
-    [isAdminLocked, requestAdminUnlock, showToast]
+    [
+      dailySnapshots,
+      isAdminLocked,
+      requestAdminUnlock,
+      showToast,
+      syncActiveWorkspaceAfterSnapshotsChange,
+    ]
+  );
+
+  const handleDeleteAllSnapshots = useCallback(
+    (scope?: { dateKeys: string[]; label: string }) => {
+      const isPartial = Boolean(scope && scope.dateKeys.length > 0);
+      if (isPartial && dailySnapshots.length === 0) return;
+      if (
+        !isPartial &&
+        dailySnapshots.length === 0 &&
+        pdfResult === null &&
+        excelEmployees.length === 0
+      ) {
+        return;
+      }
+
+      const openModal = () => {
+        const count = isPartial ? scope!.dateKeys.length : dailySnapshots.length;
+        setConfirmModal({
+          title: isPartial
+            ? `ยืนยันลบข้อมูลที่บันทึกใน${scope!.label}`
+            : count > 0
+            ? `ยืนยันลบข้อมูลที่บันทึกไว้ทั้งหมด (${count} วัน)`
+            : 'ยืนยันล้างชุดข้อมูลที่ค้างในหน้าจอทั้งหมด',
+          description: isPartial
+            ? 'ระบบจะลบข้อมูลวันที่อยู่ในช่วงที่เลือกออกจากคลังประวัติ และปรับยอดแดชบอร์ดรวมถึงหน้าตรวจสอบให้ตรงกันทันที'
+            : 'สิทธิ์แอดมิน: ระบบจะล้างประวัติข้อมูลรายวัน ไฟล์สแกน PDF และแคชชุดข้อมูลที่ค้างอยู่ในเบราว์เซอร์ทั้งหมด เพื่อให้หน้าจอว่างพร้อมเริ่มต้นใหม่ทันที',
+          details: isPartial
+            ? [
+                `จำนวนวันที่จะลบ: ${count} วันทำการ`,
+                `จำนวนวันที่จะเหลือในคลัง: ${Math.max(
+                  0,
+                  dailySnapshots.length - count
+                )} วันทำการ`,
+              ]
+            : [
+                ...(count > 0 ? [`ลบข้อมูลรายวันทั้งหมด: ${count} วันทำการ`] : []),
+                'ล้างชุดข้อมูลที่กำลังตรวจสอบ (ไฟล์รายชื่อและไฟล์ PDF) ออกจากแคชเบราว์เซอร์',
+                'รีเซ็ตหน้าแดชบอร์ด ตารางรายวัน ปฏิทิน และตัวเลขสรุปทั้งหมดทันที',
+              ],
+          confirmLabel: isPartial
+            ? `ยืนยันลบ ${count} วัน`
+            : count > 0
+            ? `ยืนยันลบทั้งหมด (${count} วัน)`
+            : 'ยืนยันล้างข้อมูลทั้งหมด',
+          variant: 'danger',
+          onConfirm: async () => {
+            if (isPartial && scope) {
+              const dropSet = new Set(scope.dateKeys);
+              const remaining = dailySnapshots.filter(
+                (d) => !dropSet.has(d.dateKey)
+              );
+              saveDailyArchive(remaining);
+              setDailySnapshots(remaining);
+              syncActiveWorkspaceAfterSnapshotsChange(remaining);
+              setConfirmModal(null);
+              showToast(
+                `ลบข้อมูล ${count} วัน และอัปเดตหน้าระบบเรียบร้อยแล้ว`
+              );
+            } else {
+              clearAllLocalWorkspaceData();
+              setConfirmModal(null);
+              showToast(
+                'ล้างข้อมูลที่บันทึกไว้และแคชชุดข้อมูลทั้งหมดเรียบร้อยแล้ว'
+              );
+            }
+          },
+        });
+      };
+
+      if (isAdminLocked) {
+        requestAdminUnlock(openModal);
+        return;
+      }
+      openModal();
+    },
+    [
+      clearAllLocalWorkspaceData,
+      dailySnapshots,
+      excelEmployees.length,
+      isAdminLocked,
+      pdfResult,
+      requestAdminUnlock,
+      showToast,
+      syncActiveWorkspaceAfterSnapshotsChange,
+    ]
   );
 
   // Web-based Personnel Roster Management handlers
@@ -1747,15 +2202,17 @@ export default function App() {
         const sortedSnaps = [...payload.dailySnapshots].sort((a, b) =>
           a.dateKey.localeCompare(b.dateKey)
         );
+        markArchiveClearedByAdmin(false);
         setDailySnapshots(sortedSnaps);
         saveDailyArchive(sortedSnaps);
+        syncActiveWorkspaceAfterSnapshotsChange(sortedSnaps, true);
       }
 
       showToast(
         `กู้คืนข้อมูลทั้งระบบเรียบร้อยแล้ว (${payload.masterRoster.employees.length} คน · ${payload.dailySnapshots.length} วันทำการ)`
       );
     },
-    [showToast]
+    [showToast, syncActiveWorkspaceAfterSnapshotsChange]
   );
 
   const employmentTypes = useMemo(() => {
@@ -2032,6 +2489,7 @@ export default function App() {
         onGoogleSignIn={() => void handleGoogleSignIn()}
         onSaveToDrive={handleSaveWorkspaceToDrive}
         onSignOutDrive={() => void handleSignOutDrive()}
+        onClearWorkspace={() => handleDeleteAllSnapshots()}
       />
 
       {/* Main Content Area */}
@@ -2237,10 +2695,13 @@ export default function App() {
                     driveAccessToken &&
                     void loadLatestFromDrive(driveAccessToken, driveFiles)
                   }
+                  isAdminLocked={isAdminLocked}
                   onLoadSpecificFile={(file) =>
                     void handleLoadSpecificDriveFile(file)
                   }
                   onRequestDeleteFile={handleRequestDeleteDriveFile}
+                  onRequestDeleteAllFiles={handleRequestDeleteAllDriveFiles}
+                  onClearLocalCache={() => handleDeleteAllSnapshots()}
                 />
               }
               rosterSection={
@@ -2291,12 +2752,14 @@ export default function App() {
           ) : !matchResult || !primaryMatchResult || !secondaryMatchResult || !pdfResult ? (
             <div className="clay-card p-10 text-center space-y-3">
               <p className="text-sm font-semibold text-[#123866]">
-                ยังไม่มีชุดข้อมูลสำหรับการตรวจสอบ
+                ยังไม่มีข้อมูลผลการตรวจเวลาที่บันทึกไว้ในระบบ
               </p>
               <p className="text-xs text-[#547CA8]">
-                กรุณาอัปโหลดไฟล์รายชื่อ Excel/CSV และไฟล์รายงานเวลา PDF หรือโหลดชุดข้อมูลตัวอย่าง
+                {excelEmployees.length > 0
+                  ? `มีทะเบียนบุคลากรพร้อมใช้งาน ${excelEmployees.length} คน — กรุณาอัปโหลดไฟล์รายงานเวลา PDF ใหม่ หรือโหลดไฟล์ตัวอย่าง`
+                  : 'กรุณาอัปโหลดไฟล์รายชื่อ Excel/CSV และไฟล์รายงานเวลา PDF หรือโหลดชุดข้อมูลตัวอย่าง'}
               </p>
-              <div className="pt-2 flex items-center justify-center gap-3">
+              <div className="pt-2 flex items-center justify-center gap-3 flex-wrap">
                 <button
                   type="button"
                   onClick={() => void loadSampleFiles(true)}
@@ -2333,6 +2796,7 @@ export default function App() {
                   onBatchUploadPdfs={(files) => void handleBatchUploadPdfs(files)}
                   onOpenDaySnapshot={handleOpenDaySnapshot}
                   onDeleteDaySnapshot={handleDeleteDaySnapshot}
+                  onDeleteAllSnapshots={handleDeleteAllSnapshots}
                   onSaveCurrentDay={handleSaveCurrentDay}
                   onPrintMonthlyReport={(args) =>
                     setPrintReportPayload({

@@ -65,6 +65,7 @@ interface DailyMonthlyDashboardProps {
   onBatchUploadPdfs: (files: FileList) => void;
   onOpenDaySnapshot: (snapshot: DailyAuditSnapshot) => void;
   onDeleteDaySnapshot: (dateKey: string) => void;
+  onDeleteAllSnapshots: (scope?: { dateKeys: string[]; label: string }) => void;
   onSaveCurrentDay: () => void;
   onPrintMonthlyReport: (args: {
     periodTitle: string;
@@ -189,6 +190,7 @@ export function DailyMonthlyDashboard({
   onBatchUploadPdfs,
   onOpenDaySnapshot,
   onDeleteDaySnapshot,
+  onDeleteAllSnapshots,
   onSaveCurrentDay,
   onPrintMonthlyReport,
   onOpenSetup,
@@ -1145,7 +1147,7 @@ export function DailyMonthlyDashboard({
 
       {/* 4. Simplified Daily Overview Table (One clear row per day) */}
       <section className="clay-card overflow-hidden">
-        <div className="px-5 py-4 border-b border-sky-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="px-5 py-4 border-b border-sky-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
           <div>
             <h3 className="font-display text-sm font-semibold text-[#123866] flex items-center gap-2">
               <CalendarDays className="w-4 h-4 text-[#237CF0]" />
@@ -1155,6 +1157,35 @@ export function DailyMonthlyDashboard({
               กด “เปิดดูวันนั้น” เพื่อดูรายชื่อผู้มาสายและสรุปแยกตามประเภท/ตำแหน่งของวันนั้น หรือโหลด Excel เฉพาะวัน
             </p>
           </div>
+
+          {!isAdminLocked && snapshots.length > 0 && (
+            <div className="flex items-center gap-2 flex-wrap shrink-0">
+              {monthSnapshots.length > 0 &&
+                monthSnapshots.length < snapshots.length && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onDeleteAllSnapshots({
+                        dateKeys: monthSnapshots.map((s) => s.dateKey),
+                        label: `ช่วงที่กำลังแสดง (${monthSnapshots.length} วัน)`,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>ลบช่วงนี้ ({monthSnapshots.length} วัน)</span>
+                  </button>
+                )}
+              <button
+                type="button"
+                onClick={() => onDeleteAllSnapshots()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-300 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-xs transition-colors whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>ลบข้อมูลที่บันทึกทั้งหมด ({snapshots.length} วัน)</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {monthSnapshots.length === 0 ? (
