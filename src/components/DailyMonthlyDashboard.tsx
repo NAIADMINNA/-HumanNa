@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   Calendar,
   CalendarDays,
@@ -45,6 +46,7 @@ import {
   MiniMonthCalendar,
   type CalendarDayMeta,
 } from './MiniMonthCalendar';
+import { detectLatePatterns } from '../utils/patternDetector';
 
 interface DailyMonthlyDashboardProps {
   snapshots: DailyAuditSnapshot[];
@@ -77,7 +79,13 @@ interface DailyMonthlyDashboardProps {
 }
 
 type TableViewMode = 'summary' | 'matrix';
-type PersonFilter = 'all' | 'alert_late' | 'has_late' | 'has_absent' | 'perfect';
+type PersonFilter =
+  | 'all'
+  | 'alert_late'
+  | 'pattern_risk'
+  | 'has_late'
+  | 'has_absent'
+  | 'perfect';
 
 function getAbsentDays(emp: EmployeeMonthlyRollup): number {
   return emp.incompleteScanCount + emp.noScanCount + emp.notInPdfCount;
@@ -206,6 +214,7 @@ export function DailyMonthlyDashboard({
   );
   const [tableView, setTableView] = useState<TableViewMode>('summary');
   const [personFilter, setPersonFilter] = useState<PersonFilter>('all');
+  const [showAllPatterns, setShowAllPatterns] = useState(false);
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [positionFilter, setPositionFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -310,6 +319,11 @@ export function DailyMonthlyDashboard({
   const secondaryRollups = useMemo(
     () => computeMonthlyRollups(secondaryMonthSnapshots),
     [secondaryMonthSnapshots]
+  );
+
+  const patternSummary = useMemo(
+    () => detectLatePatterns(rollups, monthSnapshots, rules),
+    [rollups, monthSnapshots, rules]
   );
 
   const dualPeriodStats = useMemo(() => {
@@ -465,6 +479,12 @@ export function DailyMonthlyDashboard({
               r.totalLateMinutes >= lateAlertConfig.maxLateMinutesPerMonth);
           if (!hit) return false;
         }
+        if (
+          personFilter === 'pattern_risk' &&
+          !patternSummary.alertsByKey.has(r.key)
+        ) {
+          return false;
+        }
         if (personFilter === 'has_late' && r.lateCount === 0) return false;
         if (personFilter === 'has_absent' && absent === 0) return false;
         if (
@@ -488,6 +508,12 @@ export function DailyMonthlyDashboard({
         return true;
       })
       .sort((a, b) => {
+        if (personFilter === 'pattern_risk') {
+          const scoreA = patternSummary.alertsByKey.get(a.key)?.score ?? 0;
+          const scoreB = patternSummary.alertsByKey.get(b.key)?.score ?? 0;
+          if (scoreB !== scoreA) return scoreB - scoreA;
+          return compareMonthlyRollups(a, b);
+        }
         if (personFilter === 'has_absent') {
           return (
             getAbsentDays(b) - getAbsentDays(a) || compareMonthlyRollups(a, b)
@@ -502,6 +528,7 @@ export function DailyMonthlyDashboard({
     positionFilter,
     searchQuery,
     lateAlertConfig,
+    patternSummary,
   ]);
 
   const totals = useMemo(() => {
@@ -1354,6 +1381,162 @@ export function DailyMonthlyDashboard({
           </section>
         )}
 
+      {/* 4.5 Behavioral Late Pattern Alert Card */}
+      {monthSnapshots.length > 0 && (
+        <section className="clay-card p-4 lg:p-5 space-y-3.5">
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div
+                className={`w-10 h-10 rounded-2xl border-2 flex items-center justify-center shrink-0 ${
+                  patternSummary.counts.totalFlagged > 0
+                    ? 'bg-[#F5EEFF] border-purple-300 text-purple-700'
+                    : 'bg-[#E8FCEF] border-emerald-300 text-emerald-700'
+                }`}
+              >
+                <Activity className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-display text-sm font-semibold text-[#123866] flex items-center gap-2 flex-wrap">
+                  <span>
+                    ตรวจจับพฤติกรรมมาสายซ้ำ (Pattern Alert)
+                  </span>
+                  {patternSummary.counts.totalFlagged > 0 && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-purple-100 border border-purple-300 text-purple-900 font-mono text-[11px] font-semibold tabular-nums">
+                      พบ {patternSummary.counts.totalFlagged} คน
+                    </span>
+                  )}
+                </h3>
+                <p className="text-xs text-[#557DA8] mt-0.5">
+                  {monthSnapshots.length < 2
+                    ? `ระบบจะเริ่มวิเคราะห์พฤติกรรมมาสายติดกัน / สายซ้ำวันเดิมของสัปดาห์ / สแกนเฉียดเส้นตาย (${patternSummary.deadlineWindowLabel}) อัตโนมัติเมื่อมีข้อมูลตั้งแต่ 2 วันทำการขึ้นไป`
+                    : patternSummary.counts.totalFlagged > 0
+                    ? `วิเคราะห์จาก ${monthSnapshots.length} วันทำการ (เกณฑ์ ${activeMeta.time} น. · ช่วงเฉียดเส้นตาย ${patternSummary.deadlineWindowLabel}) เพื่อช่วยหัวหน้างานตักเตือนเชิงป้องกัน`
+                    : `วิเคราะห์ ${monthSnapshots.length} วันทำการแล้ว ไม่พบพฤติกรรมมาสายติดกัน สายซ้ำวันเดิม หรือสแกนเฉียดเส้นตายบ่อยในรอบนี้`}
+                </p>
+              </div>
+            </div>
+
+            {patternSummary.counts.totalFlagged > 0 && (
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPersonFilter((prev) =>
+                      prev === 'pattern_risk' ? 'all' : 'pattern_risk'
+                    )
+                  }
+                  className="clay-btn-soft inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold whitespace-nowrap text-purple-900"
+                >
+                  <Activity className="w-3.5 h-3.5 text-purple-700" />
+                  <span>
+                    {personFilter === 'pattern_risk'
+                      ? 'แสดงรายชื่อทั้งหมด'
+                      : `กรองดูเฉพาะกลุ่มพฤติกรรมเสี่ยง (${patternSummary.counts.totalFlagged})`}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {monthSnapshots.length >= 2 &&
+            patternSummary.counts.totalFlagged > 0 && (
+              <>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 text-xs">
+                  <div className="clay-subcard px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-[#486B94]">สายติดกัน ≥ 2 วัน</span>
+                    <span className="font-mono font-bold text-rose-700 tabular-nums">
+                      {patternSummary.counts.consecutiveLate} คน
+                    </span>
+                  </div>
+                  <div className="clay-subcard px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-[#486B94]">สายซ้ำวันเดิม (จ.–ศ.)</span>
+                    <span className="font-mono font-bold text-purple-700 tabular-nums">
+                      {patternSummary.counts.recurringWeekday} คน
+                    </span>
+                  </div>
+                  <div className="clay-subcard px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-[#486B94]">สาย ≥ 50% ของวันมา</span>
+                    <span className="font-mono font-bold text-amber-800 tabular-nums">
+                      {patternSummary.counts.highLateRatio} คน
+                    </span>
+                  </div>
+                  <div className="clay-subcard px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-[#486B94]">เฉียดเส้นตายบ่อย</span>
+                    <span className="font-mono font-bold text-[#1D6FEB] tabular-nums">
+                      {patternSummary.counts.nearDeadline} คน
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                  {(showAllPatterns
+                    ? patternSummary.flaggedEmployees
+                    : patternSummary.flaggedEmployees.slice(0, 6)
+                  ).map((item) => (
+                    <div
+                      key={item.employeeKey}
+                      className={`rounded-2xl border-2 px-3.5 py-2.5 space-y-1.5 ${
+                        item.severity === 'high'
+                          ? 'bg-rose-50/70 border-rose-200'
+                          : 'bg-[#F8F5FF] border-purple-200'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-[#123866] truncate">
+                            {item.fullName}
+                          </div>
+                          <div className="text-[11px] text-[#557DA8] truncate">
+                            {item.employmentType} · {item.positionTitle}
+                          </div>
+                        </div>
+                        {item.lateCount > 0 && (
+                          <span className="font-mono text-[11px] font-semibold text-amber-800 bg-white/90 border border-amber-300 px-2 py-0.5 rounded-lg shrink-0 tabular-nums">
+                            สาย {item.lateCount} ครั้ง
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {item.findings.map((f, idx) => (
+                          <span
+                            key={`${item.employeeKey}-${f.kind}-${idx}`}
+                            title={f.detailText}
+                            className={`inline-flex items-center px-2 py-0.5 rounded-lg text-[10px] font-semibold border ${
+                              f.kind === 'consecutive_late'
+                                ? 'bg-rose-100 text-rose-900 border-rose-300'
+                                : f.kind === 'recurring_weekday'
+                                ? 'bg-purple-100 text-purple-900 border-purple-300'
+                                : f.kind === 'high_late_ratio'
+                                ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                : 'bg-sky-100 text-[#1755A8] border-sky-300'
+                            }`}
+                          >
+                            {f.badgeText}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {patternSummary.flaggedEmployees.length > 6 && (
+                  <div className="text-right">
+                    <button
+                      type="button"
+                      onClick={() => setShowAllPatterns((prev) => !prev)}
+                      className="text-xs font-semibold text-[#1F74EC] hover:underline"
+                    >
+                      {showAllPatterns
+                        ? 'ย่อรายการกลุ่มเสี่ยง'
+                        : `ดูกลุ่มเสี่ยงครบทั้ง ${patternSummary.flaggedEmployees.length} คน`}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+        </section>
+      )}
+
       {/* 5. Individual Cumulative Table & Daily Matrix (Focused on ชื่อ-สกุล · ประเภท · ตำแหน่ง — NO Position ID) */}
       {monthSnapshots.length > 0 && (
         <section className="clay-card overflow-hidden">
@@ -1406,6 +1589,14 @@ export function DailyMonthlyDashboard({
                           {
                             id: 'alert_late' as PersonFilter,
                             label: `เข้าเกณฑ์เตือน (${filterCounts.alertLate})`,
+                          },
+                        ]
+                      : []),
+                    ...(patternSummary.counts.totalFlagged > 0
+                      ? [
+                          {
+                            id: 'pattern_risk' as PersonFilter,
+                            label: `พฤติกรรมเสี่ยง (${patternSummary.counts.totalFlagged})`,
                           },
                         ]
                       : []),
@@ -1520,12 +1711,15 @@ export function DailyMonthlyDashboard({
                         : 0;
 
                     const isAlert = isLateAlertMatch(emp);
+                    const empPattern = patternSummary.alertsByKey.get(emp.key);
                     return (
                       <tr
                         key={emp.key}
                         className={`transition-colors ${
                           isAlert
                             ? 'bg-amber-50/70 hover:bg-amber-50'
+                            : empPattern
+                            ? 'bg-purple-50/40 hover:bg-purple-50/70'
                             : 'hover:bg-sky-50/40'
                         }`}
                       >
@@ -1533,7 +1727,7 @@ export function DailyMonthlyDashboard({
                           {idx + 1}
                         </td>
                         <td className="py-3 px-3 text-[13px] font-medium text-slate-900">
-                          <div className="flex items-center gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <span>{emp.fullName}</span>
                             {isAlert && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-100 border border-rose-300 text-rose-800 text-[10px] font-semibold whitespace-nowrap">
@@ -1541,6 +1735,23 @@ export function DailyMonthlyDashboard({
                                 เข้าเกณฑ์เตือน
                               </span>
                             )}
+                            {empPattern?.findings.slice(0, 2).map((f, fIdx) => (
+                              <span
+                                key={`${emp.key}-row-${f.kind}-${fIdx}`}
+                                title={f.detailText}
+                                className={`inline-flex items-center px-2 py-0.5 rounded-lg text-[10px] font-semibold border whitespace-nowrap ${
+                                  f.kind === 'consecutive_late'
+                                    ? 'bg-rose-50 text-rose-800 border-rose-300'
+                                    : f.kind === 'recurring_weekday'
+                                    ? 'bg-purple-100 text-purple-900 border-purple-300'
+                                    : f.kind === 'high_late_ratio'
+                                    ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                    : 'bg-sky-100 text-[#1755A8] border-sky-300'
+                                }`}
+                              >
+                                {f.badgeText}
+                              </span>
+                            ))}
                           </div>
                         </td>
                         <td className="py-3 px-3 text-xs text-slate-700 whitespace-nowrap">

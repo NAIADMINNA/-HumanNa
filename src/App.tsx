@@ -10,7 +10,7 @@ import type {
 } from './types/attendance';
 import { parseExcelBuffer } from './utils/excelParser';
 import { parseAttendancePdf } from './utils/pdfParser';
-import { normalizeThaiName } from './utils/thaiPdfDecoder';
+import { normalizeEmploymentType, normalizeThaiName } from './utils/thaiPdfDecoder';
 import {
   DEFAULT_RULES,
   buildRulesForMorningSlot,
@@ -31,6 +31,7 @@ import {
   buildDailySnapshot,
   deleteDailySnapshot,
   loadDailyArchive,
+  loadMasterRosterFromStorage,
   normalizeDateKey,
   reevaluateDailySnapshot,
   saveDailyArchive,
@@ -94,6 +95,16 @@ import {
   type LateAlertConfig,
   type PublicHoliday,
 } from './utils/adminSettings';
+import { PersonnelRosterManager } from './components/PersonnelRosterManager';
+import { SystemBackupRestoreCard } from './components/SystemBackupRestoreCard';
+import {
+  createSystemBackupPayload,
+  downloadSystemBackupJson,
+  loadRetiredEmployees,
+  saveRetiredEmployees,
+  type RetiredEmployee,
+  type SystemBackupPayload,
+} from './utils/systemBackup';
 
 const SAMPLE_EXCEL_URL = `${import.meta.env.BASE_URL}assets/aistudio/______00_120a7d02.csv`;
 const SAMPLE_PDF_URL = `${import.meta.env.BASE_URL}assets/aistudio/013_30.11.2569_5afd1878.pdf`;
@@ -190,6 +201,9 @@ export default function App() {
   const [dailySnapshots, setDailySnapshots] = useState<DailyAuditSnapshot[]>(() =>
     loadDailyArchive()
   );
+  const [retiredEmployees, setRetiredEmployees] = useState<RetiredEmployee[]>(() =>
+    loadRetiredEmployees()
+  );
 
   // Feature 2: Public Holidays, Feature 4: Monthly Late Alerts, Feature 5: Admin PIN Lock
   const [holidays, setHolidays] = useState<PublicHoliday[]>(() =>
@@ -281,6 +295,10 @@ export default function App() {
     saveAdminPinConfig(adminPinConfig);
   }, [adminPinConfig]);
 
+  useEffect(() => {
+    saveRetiredEmployees(retiredEmployees);
+  }, [retiredEmployees]);
+
   const requestAdminUnlock = useCallback((afterUnlock?: () => void) => {
     setPendingProtectedAction(() => afterUnlock ?? null);
     setPinModalOpen(true);
@@ -334,7 +352,7 @@ export default function App() {
     );
   }, []);
 
-  const loadSampleFiles = useCallback(async () => {
+  const loadSampleFiles = useCallback(async (forceSample = false) => {
     setIsLoading(true);
     setErrorMessage(null);
     try {
@@ -354,7 +372,16 @@ export default function App() {
         pdfResp.arrayBuffer(),
       ]);
 
-      const parsedExcel = parseExcelBuffer(excelBuf, 'รายชื่อบุคลากร.csv');
+      const savedRoster = !forceSample ? loadMasterRosterFromStorage() : null;
+      const parsedExcel =
+        savedRoster && savedRoster.employees.length > 0
+          ? savedRoster.employees
+          : parseExcelBuffer(excelBuf, 'รายชื่อบุคลากร.csv');
+      const resolvedExcelName =
+        savedRoster && savedRoster.employees.length > 0
+          ? savedRoster.fileName
+          : 'รายชื่อบุคลากร_ตัวอย่าง.csv';
+
       const parsedPdf = await parseAttendancePdf(pdfBuf);
       const firstDate = parsedPdf.availableDates[0] ?? '';
 
@@ -364,16 +391,19 @@ export default function App() {
       setPdfResult(parsedPdf);
       setPdfBuffer(pdfBuf);
       setPdfExtractionMode('decoder');
-      setExcelFileName('รายชื่อบุคลากร_ตัวอย่าง.csv');
+      setExcelFileName(resolvedExcelName);
       setPdfFileName('013_30.11.2569.pdf');
       setSelectedDate(firstDate);
       setConfirmedIds({});
       setRemarks({});
 
-      // Ensure the real attached sample date (30/11/2569) is synced in the daily archive using current morning rules
+      // Ensure the real attached sample date (30/11/2569) is synced in the daily archive if empty or forced
       setDailySnapshots((prev) => {
         const { dateKey } = normalizeDateKey(firstDate);
         const existing = prev.find((d) => d.dateKey === dateKey);
+        if (!forceSample && prev.length > 0 && existing) {
+          return prev;
+        }
         const preservedRemarks: Record<string, string> = {};
         if (existing) {
           for (const rec of existing.records) {
@@ -406,7 +436,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void loadSampleFiles();
+    void loadSampleFiles(false);
   }, [loadSampleFiles]);
 
   // Listen to Firebase Auth state (token remains in-memory only)
@@ -1509,6 +1539,225 @@ export default function App() {
     [isAdminLocked, requestAdminUnlock, showToast]
   );
 
+  // Web-based Personnel Roster Management handlers
+  const handleAddEmployee = useCallback(
+    (input: {
+      fullName: string;
+      employmentType: string;
+      positionTitle: string;
+      positionId: string;
+    }) => {
+      const normalizedType = normalizeEmploymentType(input.employmentType);
+      setExcelEmployees((prev) => {
+        const maxRow = prev.reduce((m, e) => Math.max(m, e.rowIndex), 0);
+        const newEmp: ExcelEmployee = {
+          rowIndex: maxRow + 1,
+          positionId: input.positionId.trim(),
+          fullName: input.fullName.trim(),
+          normalizedName: normalizeThaiName(input.fullName),
+          positionTitle: input.positionTitle.trim() || 'ไม่ระบุตำแหน่ง',
+          employmentType: normalizedType,
+          rawEmploymentType: input.employmentType.trim() || normalizedType,
+        };
+        const next = [...prev, newEmp];
+        saveMasterRosterToStorage(excelFileName, next);
+        return next;
+      });
+      showToast(`เพิ่ม "${input.fullName.trim()}" เข้าทะเบียนบุคลากรเรียบร้อยแล้ว`);
+    },
+    [excelFileName, showToast]
+  );
+
+  const handleUpdateEmployee = useCallback(
+    (
+      targetRowIndex: number,
+      targetFullName: string,
+      updated: {
+        fullName: string;
+        employmentType: string;
+        positionTitle: string;
+        positionId: string;
+      }
+    ) => {
+      const normalizedType = normalizeEmploymentType(updated.employmentType);
+      const nextName = updated.fullName.trim();
+      const nextTitle = updated.positionTitle.trim() || 'ไม่ระบุตำแหน่ง';
+      const nextId = updated.positionId.trim();
+
+      setExcelEmployees((prev) => {
+        const next = prev.map((e) =>
+          e.rowIndex === targetRowIndex && e.fullName === targetFullName
+            ? {
+                ...e,
+                fullName: nextName,
+                normalizedName: normalizeThaiName(nextName),
+                employmentType: normalizedType,
+                rawEmploymentType: updated.employmentType.trim() || normalizedType,
+                positionTitle: nextTitle,
+                positionId: nextId,
+              }
+            : e
+        );
+        saveMasterRosterToStorage(excelFileName, next);
+        return next;
+      });
+
+      // Sync updated employee metadata across archived daily snapshots so monthly reports stay accurate
+      setDailySnapshots((prev) => {
+        const updatedSnapshots = prev.map((snap) => ({
+          ...snap,
+          records: snap.records.map((rec) =>
+            rec.fullName.trim() === targetFullName.trim()
+              ? {
+                  ...rec,
+                  fullName: nextName,
+                  employmentType: normalizedType,
+                  positionTitle: nextTitle,
+                  positionId: nextId || rec.positionId,
+                }
+              : rec
+          ),
+        }));
+        saveDailyArchive(updatedSnapshots);
+        return updatedSnapshots;
+      });
+
+      showToast(`บันทึกการแก้ไขข้อมูล "${nextName}" เรียบร้อยแล้ว`);
+    },
+    [excelFileName, showToast]
+  );
+
+  const handleRetireEmployee = useCallback(
+    (targetRowIndex: number, targetFullName: string, reason: string) => {
+      const removed =
+        excelEmployees.find(
+          (e) => e.rowIndex === targetRowIndex && e.fullName === targetFullName
+        ) ?? null;
+
+      setExcelEmployees((prev) => {
+        const next = prev.filter(
+          (e) => !(e.rowIndex === targetRowIndex && e.fullName === targetFullName)
+        );
+        saveMasterRosterToStorage(excelFileName, next);
+        return next;
+      });
+
+      if (removed) {
+        const entry: RetiredEmployee = {
+          employee: removed,
+          retiredAt: new Date().toISOString(),
+          reason,
+        };
+        setRetiredEmployees((prev) => [entry, ...prev]);
+      }
+      showToast(`ปรับสถานะ "${targetFullName}" เป็นพ้นสภาพ (${reason}) แล้ว`);
+    },
+    [excelEmployees, excelFileName, showToast]
+  );
+
+  const handleRestoreRetiredEmployee = useCallback(
+    (retiredIndex: number) => {
+      const target = retiredEmployees[retiredIndex];
+      if (!target) return;
+      setRetiredEmployees((prev) => prev.filter((_, i) => i !== retiredIndex));
+      setExcelEmployees((prev) => {
+        const maxRow = prev.reduce((m, e) => Math.max(m, e.rowIndex), 0);
+        const restored: ExcelEmployee = {
+          ...target.employee,
+          rowIndex: maxRow + 1,
+        };
+        const next = [...prev, restored];
+        saveMasterRosterToStorage(excelFileName, next);
+        return next;
+      });
+      showToast(
+        `กู้คืน "${target.employee.fullName}" กลับเข้าทะเบียนบุคลากรแล้ว`
+      );
+    },
+    [excelFileName, retiredEmployees, showToast]
+  );
+
+  const handleDeleteRetiredPermanently = useCallback(
+    (retiredIndex: number) => {
+      const target = retiredEmployees[retiredIndex];
+      setRetiredEmployees((prev) => prev.filter((_, i) => i !== retiredIndex));
+      if (target) {
+        showToast(`ลบประวัติ "${target.employee.fullName}" ออกจากระบบแล้ว`);
+      }
+    },
+    [retiredEmployees, showToast]
+  );
+
+  // Full System Backup / Restore (1-click JSON)
+  const handleDownloadSystemBackup = useCallback(() => {
+    const payload = createSystemBackupPayload({
+      excelFileName,
+      excelEmployees,
+      retiredEmployees,
+      dailySnapshots,
+      rules,
+      holidays,
+      lateAlertConfig,
+      confirmedIds,
+      remarks,
+    });
+    const fileName = downloadSystemBackupJson(payload);
+    showToast(`ดาวน์โหลดไฟล์สำรองข้อมูลทั้งระบบ (${fileName}) เรียบร้อยแล้ว`);
+  }, [
+    confirmedIds,
+    dailySnapshots,
+    excelEmployees,
+    excelFileName,
+    holidays,
+    lateAlertConfig,
+    remarks,
+    retiredEmployees,
+    rules,
+    showToast,
+  ]);
+
+  const handleRestoreSystemBackup = useCallback(
+    (payload: SystemBackupPayload) => {
+      const nextRules = normalizeAttendanceRules(payload.rules);
+      setRules(nextRules);
+      saveRulesToStorage(nextRules);
+
+      setHolidays(payload.holidays);
+      savePublicHolidays(payload.holidays);
+
+      setLateAlertConfig(payload.lateAlertConfig);
+      saveLateAlertConfig(payload.lateAlertConfig);
+
+      setRetiredEmployees(payload.retiredEmployees);
+      saveRetiredEmployees(payload.retiredEmployees);
+
+      setConfirmedIds(payload.confirmedIds);
+      setRemarks(payload.remarks);
+
+      if (payload.masterRoster.employees.length > 0) {
+        setExcelEmployees(payload.masterRoster.employees);
+        setExcelFileName(payload.masterRoster.fileName);
+        saveMasterRosterToStorage(
+          payload.masterRoster.fileName,
+          payload.masterRoster.employees
+        );
+      }
+
+      if (payload.dailySnapshots.length > 0) {
+        const sortedSnaps = [...payload.dailySnapshots].sort((a, b) =>
+          a.dateKey.localeCompare(b.dateKey)
+        );
+        setDailySnapshots(sortedSnaps);
+        saveDailyArchive(sortedSnaps);
+      }
+
+      showToast(
+        `กู้คืนข้อมูลทั้งระบบเรียบร้อยแล้ว (${payload.masterRoster.employees.length} คน · ${payload.dailySnapshots.length} วันทำการ)`
+      );
+    },
+    [showToast]
+  );
+
   const employmentTypes = useMemo(() => {
     if (!matchResult) return [];
     return matchResult.summary.byEmploymentType.map((b) => b.type);
@@ -1958,7 +2207,7 @@ export default function App() {
               onDisableAdminPin={handleDisableAdminPin}
               onUploadExcel={(f) => void handleUploadExcel(f)}
               onUploadPdf={(f) => void handleUploadPdf(f)}
-              onReloadSample={() => void loadSampleFiles()}
+              onReloadSample={() => void loadSampleFiles(true)}
               excelFileName={excelFileName}
               pdfFileName={pdfFileName}
               summary={matchResult?.summary ?? null}
@@ -1994,6 +2243,33 @@ export default function App() {
                   onRequestDeleteFile={handleRequestDeleteDriveFile}
                 />
               }
+              rosterSection={
+                <PersonnelRosterManager
+                  employees={excelEmployees}
+                  retiredEmployees={retiredEmployees}
+                  isLocked={isAdminLocked}
+                  onRequestUnlock={() => requestAdminUnlock()}
+                  onAddEmployee={handleAddEmployee}
+                  onUpdateEmployee={handleUpdateEmployee}
+                  onRetireEmployee={handleRetireEmployee}
+                  onRestoreRetiredEmployee={handleRestoreRetiredEmployee}
+                  onDeleteRetiredPermanently={handleDeleteRetiredPermanently}
+                />
+              }
+              backupSection={
+                <SystemBackupRestoreCard
+                  employeeCount={excelEmployees.length}
+                  retiredCount={retiredEmployees.length}
+                  savedDaysCount={dailySnapshots.length}
+                  holidayCount={holidays.length}
+                  morningStartPrimary={rules.morningStartPrimary}
+                  morningStartSecondary={rules.morningStartSecondary}
+                  isLocked={isAdminLocked}
+                  onRequestUnlock={() => requestAdminUnlock()}
+                  onDownloadBackup={handleDownloadSystemBackup}
+                  onRestoreBackup={handleRestoreSystemBackup}
+                />
+              }
             />
           ) : isLoading ? (
             <div className="space-y-4">
@@ -2023,7 +2299,7 @@ export default function App() {
               <div className="pt-2 flex items-center justify-center gap-3">
                 <button
                   type="button"
-                  onClick={() => void loadSampleFiles()}
+                  onClick={() => void loadSampleFiles(true)}
                   className="clay-btn-primary px-4 py-2 text-xs font-semibold"
                 >
                   โหลดไฟล์ตัวอย่าง

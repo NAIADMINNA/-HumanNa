@@ -51,6 +51,8 @@ interface SetupAndRulesPanelProps {
   summary?: AttendanceSummary | null;
   isLoading: boolean;
   driveSection?: ReactNode;
+  rosterSection?: ReactNode;
+  backupSection?: ReactNode;
 }
 
 export function SetupAndRulesPanel({
@@ -74,6 +76,8 @@ export function SetupAndRulesPanel({
   summary,
   isLoading,
   driveSection,
+  rosterSection,
+  backupSection,
 }: SetupAndRulesPanelProps) {
   const [draggingTarget, setDraggingTarget] = useState<'excel' | 'pdf' | null>(null);
   const [newHolidayDate, setNewHolidayDate] = useState('');
@@ -148,6 +152,10 @@ export function SetupAndRulesPanel({
   return (
     <div className="space-y-6">
       {driveSection}
+
+      {rosterSection}
+
+      {backupSection}
 
       {/* File Upload Section with Real Drag-and-Drop */}
       <section className="clay-card p-6">
