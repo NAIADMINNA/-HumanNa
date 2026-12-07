@@ -304,8 +304,22 @@ export default function App() {
 
   const handleLockAdmin = useCallback(() => {
     setIsAdminUnlocked(false);
-    showToast('ล็อกสิทธิ์แอดมินเรียบร้อยแล้ว');
+    setActiveView((prev) =>
+      prev === 'setup' || prev === 'architecture' ? 'dashboard' : prev
+    );
+    showToast('ล็อกสิทธิ์แอดมินและซ่อนเมนูตั้งค่าเรียบร้อยแล้ว');
   }, [showToast]);
+
+  const handleSelectView = useCallback(
+    (view: AppView) => {
+      if ((view === 'setup' || view === 'architecture') && isAdminLocked) {
+        requestAdminUnlock(() => setActiveView(view));
+        return;
+      }
+      setActiveView(view);
+    },
+    [isAdminLocked, requestAdminUnlock]
+  );
 
   const handleUpdateRules = useCallback((next: AttendanceRules) => {
     setRules(normalizeAttendanceRules(next));
@@ -1739,11 +1753,16 @@ export default function App() {
     architecture: 'แนวทางการพัฒนาระบบดำเนินการ',
   };
 
+  const effectiveActiveView: AppView =
+    isAdminLocked && (activeView === 'setup' || activeView === 'architecture')
+      ? 'dashboard'
+      : activeView;
+
   return (
     <div className="min-h-screen flex text-[#143254]">
       <Sidebar
-        activeView={activeView}
-        onSelectView={setActiveView}
+        activeView={effectiveActiveView}
+        onSelectView={handleSelectView}
         anomalyCount={matchResult?.summary.anomaliesCount ?? 0}
         savedDaysCount={dailySnapshots.length}
         excelFileName={excelFileName}
@@ -1760,6 +1779,7 @@ export default function App() {
         activeSheetUrl={activeSheetUrl}
         isSigningInDrive={isSigningInDrive}
         isDriveBusy={isDriveBusy}
+        isAdminLocked={isAdminLocked}
         onGoogleSignIn={() => void handleGoogleSignIn()}
         onSaveToDrive={handleSaveWorkspaceToDrive}
         onSignOutDrive={() => void handleSignOutDrive()}
@@ -1790,9 +1810,9 @@ export default function App() {
                 /
               </span>
               <h1 className="font-display font-semibold text-[#123866] truncate">
-                {viewTitleMap[activeView]}
+                {viewTitleMap[effectiveActiveView]}
               </h1>
-              {activeDateInfo && activeView === 'audit' && (
+              {activeDateInfo && effectiveActiveView === 'audit' && (
                 <>
                   <span className="text-sky-300 hidden md:inline" aria-hidden="true">
                     ·
@@ -1814,8 +1834,8 @@ export default function App() {
                 }
                 title={
                   isAdminLocked
-                    ? 'คลิกเพื่อกรอก PIN ปลดล็อกสิทธิ์แอดมิน'
-                    : 'คลิกเพื่อล็อกสิทธิ์แอดมิน'
+                    ? 'คลิกเพื่อกรอกรหัสแอดมิน เปิดเมนูการตั้งค่าและแนวทางระบบ'
+                    : 'คลิกเพื่อล็อกและซ่อนเมนูแอดมิน'
                 }
                 className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold whitespace-nowrap shrink-0 ${
                   isAdminLocked ? 'clay-btn-secondary' : 'clay-btn-soft'
@@ -1824,25 +1844,27 @@ export default function App() {
                 {isAdminLocked ? (
                   <>
                     <Lock className="w-3.5 h-3.5 text-amber-700" />
-                    <span className="hidden md:inline">ล็อกแอดมิน</span>
+                    <span>แอดมิน</span>
                   </>
                 ) : (
                   <>
                     <Unlock className="w-3.5 h-3.5 text-emerald-700" />
-                    <span className="hidden md:inline">ปลดล็อกแล้ว</span>
+                    <span>ล็อกแอดมิน</span>
                   </>
                 )}
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => setActiveView('setup')}
-              className="clay-btn-yellow inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">อัปโหลดไฟล์ใหม่</span>
-            </button>
+            {!isAdminLocked && (
+              <button
+                type="button"
+                onClick={() => handleSelectView('setup')}
+                className="clay-btn-yellow inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">อัปโหลดไฟล์ใหม่</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1886,7 +1908,7 @@ export default function App() {
           )}
 
           {/* Daily Separated Date Navigator (Month + Week + Dropdown + Mini Calendar) on Audit View */}
-          {!isLoading && matchResult && pdfResult && activeView === 'audit' && (
+          {!isLoading && matchResult && pdfResult && effectiveActiveView === 'audit' && (
             <AuditDateNavigator
               tabs={separatedDailyTabs}
               holidays={holidays}
@@ -1895,11 +1917,12 @@ export default function App() {
               activeSummary={matchResult.summary}
               rules={rules}
               isBatchImporting={isBatchImporting}
+              isAdminLocked={isAdminLocked}
               onSelectMorningSlot={handleSelectMorningSlot}
               onUpdateRules={handleUpdateRules}
               onBatchUploadPdfs={(files) => void handleBatchUploadPdfs(files)}
               onSelectTab={handleSelectDailyTab}
-              onOpenSetup={() => setActiveView('setup')}
+              onOpenSetup={() => handleSelectView('setup')}
               onSaveCurrentDay={handleSaveCurrentDay}
               onExportCsv={() =>
                 exportAttendanceToCsv(
@@ -1918,8 +1941,8 @@ export default function App() {
             />
           )}
 
-          {/* Setup & File Upload View is ALWAYS accessible (even while loading or when no dataset is loaded) */}
-          {activeView === 'setup' ? (
+          {/* Setup & File Upload View (Admin-only when Admin PIN lock is active) */}
+          {effectiveActiveView === 'setup' ? (
             <SetupAndRulesPanel
               rules={rules}
               onUpdateRules={handleUpdateRules}
@@ -2007,7 +2030,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveView('setup')}
+                  onClick={() => handleSelectView('setup')}
                   className="clay-btn-yellow px-4 py-2 text-xs font-semibold"
                 >
                   อัปโหลดไฟล์เอง
@@ -2016,7 +2039,7 @@ export default function App() {
             </div>
           ) : (
             <>
-              {activeView === 'dashboard' && (
+              {effectiveActiveView === 'dashboard' && (
                 <DailyMonthlyDashboard
                   snapshots={evaluatedDailySnapshots}
                   primarySnapshots={primaryDailySnapshots}
@@ -2047,13 +2070,13 @@ export default function App() {
                       lateAlertConfig,
                     })
                   }
-                  onOpenSetup={() => setActiveView('setup')}
+                  onOpenSetup={() => handleSelectView('setup')}
                   canSaveCurrentDay={Boolean(matchResult && selectedDate)}
                   currentDayLabel={activeDateInfo?.thaiDateLabel ?? selectedDate}
                 />
               )}
 
-              {activeView === 'audit' && (
+              {effectiveActiveView === 'audit' && (
                 <>
                   <SummaryStrip
                     summary={matchResult.summary}
@@ -2146,7 +2169,7 @@ export default function App() {
                 </>
               )}
 
-              {activeView === 'pdf_names' && (
+              {effectiveActiveView === 'pdf_names' && (
                 <PdfNamesPanel
                   pdfResult={pdfResult}
                   excelEmployees={excelEmployees}
@@ -2157,7 +2180,7 @@ export default function App() {
                 />
               )}
 
-              {activeView === 'anomalies' && (
+              {effectiveActiveView === 'anomalies' && (
                 <AnomaliesPanel
                   records={matchResult.records}
                   unmatchedPdf={matchResult.unmatchedPdf}
@@ -2168,7 +2191,7 @@ export default function App() {
                 />
               )}
 
-              {activeView === 'architecture' && (
+              {effectiveActiveView === 'architecture' && !isAdminLocked && (
                 <SystemBlueprintPanel
                   summary={matchResult.summary}
                   crossPageFixedCount={pdfResult.crossPageFixedCount}
@@ -2224,7 +2247,9 @@ export default function App() {
         onUnlocked={() => {
           setIsAdminUnlocked(true);
           setPinModalOpen(false);
-          showToast('ปลดล็อกสิทธิ์แอดมินแล้ว');
+          showToast(
+            'ปลดล็อกสิทธิ์แอดมินแล้ว — แสดงเมนู "การตั้งค่าและแนวทางระบบ" ในแถบด้านซ้าย'
+          );
           if (pendingProtectedAction) {
             const action = pendingProtectedAction;
             setPendingProtectedAction(null);

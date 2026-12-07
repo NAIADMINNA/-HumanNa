@@ -42,6 +42,7 @@ interface SidebarProps {
   activeSheetUrl?: string | null;
   isSigningInDrive: boolean;
   isDriveBusy: boolean;
+  isAdminLocked: boolean;
   onGoogleSignIn: () => void;
   onSaveToDrive: () => void;
   onSignOutDrive: () => void;
@@ -66,6 +67,7 @@ export function Sidebar({
   activeSheetUrl,
   isSigningInDrive,
   isDriveBusy,
+  isAdminLocked,
   onGoogleSignIn,
   onSaveToDrive,
   onSignOutDrive,
@@ -204,12 +206,14 @@ export function Sidebar({
           {mainNav.map(renderNavButton)}
         </div>
 
-        <div className="space-y-1.5">
-          <div className="px-3 pb-1 text-[11px] font-semibold text-[#5580B2] tracking-wide">
-            การตั้งค่าและแนวทางระบบ
+        {!isAdminLocked && (
+          <div className="space-y-1.5">
+            <div className="px-3 pb-1 text-[11px] font-semibold text-[#5580B2] tracking-wide">
+              การตั้งค่าและแนวทางระบบ (แอดมิน)
+            </div>
+            {systemNav.map(renderNavButton)}
           </div>
-          {systemNav.map(renderNavButton)}
-        </div>
+        )}
       </nav>
 
       {/* Google Drive Sync + Active Dataset Summary Footer */}

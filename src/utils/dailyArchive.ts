@@ -401,6 +401,49 @@ export function loadMasterRosterFromStorage(): {
   }
 }
 
+export function getEmploymentTypeSortRank(employmentType: string): number {
+  const t = (employmentType || '').replace(/\s+/g, '').trim();
+  if (!t || t === 'ไม่ระบุประเภท') return 6;
+  if (t.includes('ข้าราชการ') || t.includes('ข้าราการ')) return 0;
+  if (t.includes('พนักงานราชการ')) return 1;
+  if (t.includes('พนักงานกองทุน') || t.includes('กองทุน')) return 2;
+  if (t.includes('ลูกจ้างชั่วคราว')) return 3;
+  if (t.includes('ลูกจ้าง')) return 4;
+  return 5;
+}
+
+export function compareEmploymentTypes(typeA: string, typeB: string): number {
+  const rankDiff =
+    getEmploymentTypeSortRank(typeA) - getEmploymentTypeSortRank(typeB);
+  if (rankDiff !== 0) return rankDiff;
+  return (typeA || '').localeCompare(typeB || '', 'th');
+}
+
+export function compareMonthlyRollups(
+  a: EmployeeMonthlyRollup,
+  b: EmployeeMonthlyRollup
+): number {
+  const aHasLate = a.lateCount > 0;
+  const bHasLate = b.lateCount > 0;
+
+  if (aHasLate && bHasLate) {
+    return (
+      b.lateCount - a.lateCount ||
+      b.totalLateMinutes - a.totalLateMinutes ||
+      compareEmploymentTypes(a.employmentType, b.employmentType) ||
+      a.fullName.localeCompare(b.fullName, 'th')
+    );
+  }
+  if (aHasLate !== bHasLate) {
+    return aHasLate ? -1 : 1;
+  }
+
+  return (
+    compareEmploymentTypes(a.employmentType, b.employmentType) ||
+    a.fullName.localeCompare(b.fullName, 'th')
+  );
+}
+
 export function computeMonthlyRollups(
   snapshots: DailyAuditSnapshot[]
 ): EmployeeMonthlyRollup[] {
@@ -470,5 +513,5 @@ export function computeMonthlyRollups(
     }
   }
 
-  return Array.from(map.values());
+  return Array.from(map.values()).sort(compareMonthlyRollups);
 }

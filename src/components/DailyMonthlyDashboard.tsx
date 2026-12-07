@@ -22,6 +22,8 @@ import type {
   MorningRuleSlot,
 } from '../types/attendance';
 import {
+  compareEmploymentTypes,
+  compareMonthlyRollups,
   computeMonthlyRollups,
   formatThaiMonthLabel,
   type DailyAuditSnapshot,
@@ -371,7 +373,10 @@ export function DailyMonthlyDashboard({
       g.totalSlots += emp.totalDaysTracked;
     }
 
-    return Array.from(map.values()).sort((a, b) => b.headcount - a.headcount);
+    return Array.from(map.values()).sort(
+      (a, b) =>
+        compareEmploymentTypes(a.type, b.type) || b.headcount - a.headcount
+    );
   }, [rollups]);
 
   const employmentTypes = useMemo(
@@ -483,24 +488,12 @@ export function DailyMonthlyDashboard({
         return true;
       })
       .sort((a, b) => {
-        if (personFilter === 'has_late' || personFilter === 'alert_late') {
-          return (
-            b.lateCount - a.lateCount ||
-            b.totalLateMinutes - a.totalLateMinutes ||
-            a.fullName.localeCompare(b.fullName, 'th')
-          );
-        }
         if (personFilter === 'has_absent') {
           return (
-            getAbsentDays(b) - getAbsentDays(a) ||
-            a.fullName.localeCompare(b.fullName, 'th')
+            getAbsentDays(b) - getAbsentDays(a) || compareMonthlyRollups(a, b)
           );
         }
-        return (
-          b.lateCount - a.lateCount ||
-          getAbsentDays(b) - getAbsentDays(a) ||
-          a.fullName.localeCompare(b.fullName, 'th')
-        );
+        return compareMonthlyRollups(a, b);
       });
   }, [
     rollups,
@@ -1348,13 +1341,15 @@ export function DailyMonthlyDashboard({
                     : `กรองดูเฉพาะผู้เข้าเกณฑ์เตือน (${filterCounts.alertLate})`}
                 </span>
               </button>
-              <button
-                type="button"
-                onClick={onOpenSetup}
-                className="clay-btn-white px-3 py-2 text-xs font-semibold whitespace-nowrap"
-              >
-                ปรับเกณฑ์เตือน
-              </button>
+              {!isAdminLocked && (
+                <button
+                  type="button"
+                  onClick={onOpenSetup}
+                  className="clay-btn-white px-3 py-2 text-xs font-semibold whitespace-nowrap"
+                >
+                  ปรับเกณฑ์เตือน
+                </button>
+              )}
             </div>
           </section>
         )}
@@ -1370,7 +1365,7 @@ export function DailyMonthlyDashboard({
                   รายชื่อและสถิติสะสมรายบุคคล ({filteredRollups.length} คน)
                 </h3>
                 <p className="text-[11px] text-[#557DA8] mt-0.5">
-                  แสดงชื่อ-สกุล ประเภทบุคลากร ตำแหน่งงาน พร้อมจำนวนวันมาทันเวลา มาสาย และไม่มา/ไม่พบสแกน
+                  เรียงผู้มาสายไว้ด้านบน ส่วนรายชื่ออื่นเรียงตามลำดับ ข้าราชการ → พนักงานราชการ → พนักงานกองทุน → ลูกจ้างชั่วคราว
                 </p>
               </div>
 

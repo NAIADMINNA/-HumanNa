@@ -44,6 +44,7 @@ interface AuditDateNavigatorProps {
   activeSummary: AttendanceSummary;
   rules: AttendanceRules;
   isBatchImporting: boolean;
+  isAdminLocked?: boolean;
   onSelectMorningSlot: (slot: MorningRuleSlot) => void;
   onUpdateRules: (next: AttendanceRules) => void;
   onBatchUploadPdfs: (files: FileList) => void;
@@ -61,6 +62,7 @@ export function AuditDateNavigator({
   activeSummary,
   rules,
   isBatchImporting,
+  isAdminLocked = false,
   onSelectMorningSlot,
   onUpdateRules,
   onBatchUploadPdfs,
@@ -624,14 +626,18 @@ export function AuditDateNavigator({
               <span>ผ่อนผันสาย {rules.lateGraceMinutes} น.</span>
             </>
           )}
-          <span aria-hidden="true">·</span>
-          <button
-            type="button"
-            onClick={onOpenSetup}
-            className="text-[#1F74EC] hover:underline font-semibold"
-          >
-            ตั้งค่าเวลาเข้างาน 2 รูปแบบ
-          </button>
+          {!isAdminLocked && (
+            <>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={onOpenSetup}
+                className="text-[#1F74EC] hover:underline font-semibold"
+              >
+                ตั้งค่าเวลาเข้างาน 2 รูปแบบ
+              </button>
+            </>
+          )}
         </div>
 
         <div className="flex items-center gap-3 flex-wrap">
