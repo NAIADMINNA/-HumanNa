@@ -74,6 +74,18 @@ import {
   checkWorkspaceBridgeStatus,
   isWorkspaceBridgeToken,
 } from './utils/workspaceBridge';
+import {
+  applyPlannedLeavesToMatchedRecords,
+  detectPlannedLeaveScanConflicts,
+  doesPlannedLeaveMatchEmployee,
+  expandPlannedLeaveWorkdays,
+  formatPlannedLeaveRemark,
+  formatThaiDateRange,
+  getTodayDateKey,
+  loadPlannedLeaves,
+  savePlannedLeaves,
+  type PlannedLeaveEntry,
+} from './utils/plannedLeaves';
 import { Sidebar, type AppView } from './components/Sidebar';
 import { SummaryStrip, type StatusFilter } from './components/SummaryStrip';
 import { DailyBriefingCard } from './components/DailyBriefingCard';
@@ -88,6 +100,7 @@ import { GoogleDriveSyncCard } from './components/GoogleDriveSyncCard';
 import { AuditDateNavigator } from './components/AuditDateNavigator';
 import { BatchLeaveModal } from './components/BatchLeaveModal';
 import { AdminPinModal } from './components/AdminPinModal';
+import { PlannedLeavesPanel } from './components/PlannedLeavesPanel';
 import {
   ExecutivePrintReportModal,
   type ExecutivePrintReportPayload,
@@ -135,6 +148,7 @@ interface PendingSheetSyncSpec {
   roster: ExcelEmployee[];
   snapshots: DailyAuditSnapshot[];
   includeDailyTabsForDateKeys?: string[];
+  plannedLeaves?: PlannedLeaveEntry[];
   summaryLabel: string;
 }
 
@@ -285,6 +299,9 @@ export default function App() {
   const [dailySnapshots, setDailySnapshots] = useState<DailyAuditSnapshot[]>(() =>
     loadDailyArchive()
   );
+  const [plannedLeaves, setPlannedLeaves] = useState<PlannedLeaveEntry[]>(() =>
+    loadPlannedLeaves()
+  );
   const [retiredEmployees, setRetiredEmployees] = useState<RetiredEmployee[]>(() =>
     loadRetiredEmployees()
   );
@@ -373,6 +390,10 @@ export default function App() {
   useEffect(() => {
     saveRulesToStorage(rules);
   }, [rules]);
+
+  useEffect(() => {
+    savePlannedLeaves(plannedLeaves);
+  }, [plannedLeaves]);
 
   useEffect(() => {
     savePublicHolidays(holidays);
@@ -833,6 +854,7 @@ export default function App() {
                 spreadsheetTitle: existingSheet?.name || DEFAULT_SHEET_TITLE,
                 roster: sheetSync.roster,
                 snapshots: sheetSync.snapshots,
+                plannedLeaves: sheetSync.plannedLeaves ?? plannedLeaves,
                 rules,
                 includeDailyTabsForDateKeys:
                   sheetSync.includeDailyTabsForDateKeys,
@@ -886,6 +908,7 @@ export default function App() {
       driveFiles,
       driveFolderName,
       handleDriveError,
+      plannedLeaves,
       rules,
       showToast,
       targetDriveFolderId,
@@ -955,6 +978,15 @@ export default function App() {
             restoredParts.push(
               `บันทึกเวลาจาก Sheets (${sortedRemote.length} วัน)`
             );
+          }
+          if (sheetData.plannedLeaves !== undefined) {
+            savePlannedLeaves(sheetData.plannedLeaves);
+            setPlannedLeaves(sheetData.plannedLeaves);
+            if (sheetData.plannedLeaves.length > 0) {
+              restoredParts.push(
+                `แผนลาล่วงหน้า (${sheetData.plannedLeaves.length} รายการ)`
+              );
+            }
           }
         }
 
@@ -1028,11 +1060,17 @@ export default function App() {
                   {},
                   preservedRemarks
                 );
+                const autoFilled = applyPlannedLeavesToMatchedRecords({
+                  records: matched.records,
+                  plannedLeaves,
+                  dateKey,
+                  holidays,
+                });
                 const snap = buildDailySnapshot(
                   d,
                   latestPdf.name,
                   parsedPdf.employees.length,
-                  matched.records
+                  autoFilled.records
                 );
                 next = upsertDailySnapshot(next, snap);
               }
@@ -1064,6 +1102,8 @@ export default function App() {
     [
       excelEmployees,
       handleDriveError,
+      holidays,
+      plannedLeaves,
       rules,
       showToast,
       syncActiveWorkspaceAfterSnapshotsChange,
@@ -1405,6 +1445,13 @@ export default function App() {
             setRemarks({});
             loadedParts.push(`ข้อมูลรายวัน ${sheetData.snapshots.length} วัน`);
           }
+          if (sheetData.plannedLeaves && sheetData.plannedLeaves.length > 0) {
+            setPlannedLeaves(sheetData.plannedLeaves);
+            savePlannedLeaves(sheetData.plannedLeaves);
+            loadedParts.push(
+              `แผนการลาล่วงหน้า ${sheetData.plannedLeaves.length} รายการ`
+            );
+          }
           showToast(
             loadedParts.length > 0
               ? `โหลดข้อมูลจาก Google Sheets "${sheetData.title}" สำเร็จ (${loadedParts.join(', ')})`
@@ -1463,11 +1510,17 @@ export default function App() {
                   confirmedIds,
                   preservedRemarks
                 );
+                const appliedPlanned = applyPlannedLeavesToMatchedRecords({
+                  records: matched.records,
+                  plannedLeaves,
+                  dateKey,
+                  holidays,
+                });
                 const snap = buildDailySnapshot(
                   d,
                   file.name,
                   parsed.employees.length,
-                  matched.records
+                  appliedPlanned.records
                 );
                 next = upsertDailySnapshot(next, snap);
               }
@@ -1493,6 +1546,8 @@ export default function App() {
       driveAccessToken,
       excelEmployees,
       handleDriveError,
+      plannedLeaves,
+      holidays,
       rules,
       showToast,
     ]
@@ -1741,6 +1796,7 @@ export default function App() {
         // Auto-save all dates present in the uploaded PDF into the daily archive
         let updatedArchive = dailySnapshots;
         const uploadedDateKeys: string[] = [];
+        let totalAutoFilled = 0;
         if (excelEmployees.length > 0 && parsed.availableDates.length > 0) {
           markArchiveClearedByAdmin(false);
           for (const d of parsed.availableDates) {
@@ -1758,11 +1814,18 @@ export default function App() {
               confirmedIds,
               preservedRemarks
             );
+            const autoFilled = applyPlannedLeavesToMatchedRecords({
+              records: matched.records,
+              plannedLeaves,
+              dateKey,
+              holidays,
+            });
+            totalAutoFilled += autoFilled.autoFilledCount;
             const snap = buildDailySnapshot(
               d,
               file.name,
               parsed.employees.length,
-              matched.records
+              autoFilled.records
             );
             uploadedDateKeys.push(snap.dateKey);
             updatedArchive = upsertDailySnapshot(updatedArchive, snap);
@@ -1771,7 +1834,9 @@ export default function App() {
         }
 
         showToast(
-          `อ่านไฟล์ PDF สำเร็จ (${parsed.employees.length} รายชื่อ, ${parsed.availableDates.length} วันทำการ)`
+          totalAutoFilled > 0
+            ? `อ่านไฟล์ PDF สำเร็จ (${parsed.employees.length} รายชื่อ, ${parsed.availableDates.length} วันทำการ) · เติมเหตุผลจากทะเบียนลาล่วงหน้าอัตโนมัติ ${totalAutoFilled} รายการ`
+            : `อ่านไฟล์ PDF สำเร็จ (${parsed.employees.length} รายชื่อ, ${parsed.availableDates.length} วันทำการ)`
         );
 
         if (autoPromptAfterUpload) {
@@ -1790,6 +1855,7 @@ export default function App() {
                 ? {
                     roster: excelEmployees,
                     snapshots: updatedArchive,
+                    plannedLeaves,
                     includeDailyTabsForDateKeys: uploadedDateKeys,
                     summaryLabel: `บันทึกผลตรวจเวลา ${parsed.availableDates.length} วัน (สะสม ${updatedArchive.length} วัน)`,
                   }
@@ -1814,7 +1880,9 @@ export default function App() {
       dailySnapshots,
       driveFolderName,
       excelEmployees,
+      holidays,
       openSaveConfirmation,
+      plannedLeaves,
       rules,
       showToast,
       targetDriveFolderId,
@@ -1831,6 +1899,7 @@ export default function App() {
       setIsBatchImporting(true);
       setErrorMessage(null);
       let importedDays = 0;
+      let totalAutoFilled = 0;
       let latestPdf: PdfParseResult | null = null;
       let latestBuffer: ArrayBuffer | null = null;
       let latestFileName = '';
@@ -1870,11 +1939,18 @@ export default function App() {
               confirmedIds,
               preservedRemarks
             );
+            const autoFilled = applyPlannedLeavesToMatchedRecords({
+              records: matched.records,
+              plannedLeaves,
+              dateKey,
+              holidays,
+            });
+            totalAutoFilled += autoFilled.autoFilledCount;
             const snap = buildDailySnapshot(
               d,
               file.name,
               parsed.employees.length,
-              matched.records
+              autoFilled.records
             );
             uploadedDateKeys.push(snap.dateKey);
             updatedArchive = upsertDailySnapshot(updatedArchive, snap);
@@ -1904,7 +1980,9 @@ export default function App() {
         }
 
         showToast(
-          `นำเข้าและบันทึกข้อมูลลงคลังรายเดือนสำเร็จ ${importedDays} วันทำการ`
+          totalAutoFilled > 0
+            ? `นำเข้าและบันทึกข้อมูลลงคลังรายเดือนสำเร็จ ${importedDays} วันทำการ · เติมเหตุผลจากทะเบียนลาล่วงหน้าอัตโนมัติ ${totalAutoFilled} รายการ`
+            : `นำเข้าและบันทึกข้อมูลลงคลังรายเดือนสำเร็จ ${importedDays} วันทำการ`
         );
 
         if (autoPromptAfterUpload && uploadedPdfs.length > 0) {
@@ -1919,6 +1997,7 @@ export default function App() {
             sheetSync: {
               roster: excelEmployees,
               snapshots: updatedArchive,
+              plannedLeaves,
               includeDailyTabsForDateKeys: uploadedDateKeys,
               summaryLabel: `บันทึกผลตรวจเวลา ${importedDays} วัน (สะสม ${updatedArchive.length} วัน)`,
             },
@@ -1942,7 +2021,9 @@ export default function App() {
       dailySnapshots,
       driveFolderName,
       excelEmployees,
+      holidays,
       openSaveConfirmation,
+      plannedLeaves,
       rules,
       showToast,
       targetDriveFolderId,
@@ -2080,7 +2161,7 @@ export default function App() {
 
   const primaryMatchResult = useMemo(() => {
     if (!pdfResult || excelEmployees.length === 0) return null;
-    return matchAttendanceData(
+    const base = matchAttendanceData(
       excelEmployees,
       pdfResult,
       selectedDate,
@@ -2088,9 +2169,22 @@ export default function App() {
       confirmedIds,
       effectiveRemarks
     );
+    if (!activeDateInfo || plannedLeaves.length === 0) return base;
+    const autoFilled = applyPlannedLeavesToMatchedRecords({
+      records: base.records,
+      plannedLeaves,
+      dateKey: activeDateInfo.dateKey,
+      holidays,
+    });
+    return autoFilled.autoFilledCount > 0
+      ? { ...base, records: autoFilled.records }
+      : base;
   }, [
+    activeDateInfo,
     excelEmployees,
+    holidays,
     pdfResult,
+    plannedLeaves,
     selectedDate,
     primaryRules,
     confirmedIds,
@@ -2099,7 +2193,7 @@ export default function App() {
 
   const secondaryMatchResult = useMemo(() => {
     if (!pdfResult || excelEmployees.length === 0) return null;
-    return matchAttendanceData(
+    const base = matchAttendanceData(
       excelEmployees,
       pdfResult,
       selectedDate,
@@ -2107,9 +2201,22 @@ export default function App() {
       confirmedIds,
       effectiveRemarks
     );
+    if (!activeDateInfo || plannedLeaves.length === 0) return base;
+    const autoFilled = applyPlannedLeavesToMatchedRecords({
+      records: base.records,
+      plannedLeaves,
+      dateKey: activeDateInfo.dateKey,
+      holidays,
+    });
+    return autoFilled.autoFilledCount > 0
+      ? { ...base, records: autoFilled.records }
+      : base;
   }, [
+    activeDateInfo,
     excelEmployees,
+    holidays,
     pdfResult,
+    plannedLeaves,
     selectedDate,
     secondaryRules,
     confirmedIds,
@@ -2120,6 +2227,18 @@ export default function App() {
     rules.activeMorningSlot === 'secondary'
       ? secondaryMatchResult
       : primaryMatchResult;
+
+  const plannedLeaveScanConflicts = useMemo(() => {
+    if (!matchResult || !activeDateInfo || plannedLeaves.length === 0) {
+      return [];
+    }
+    return detectPlannedLeaveScanConflicts(
+      plannedLeaves,
+      matchResult.records,
+      activeDateInfo.dateKey,
+      holidays
+    );
+  }, [activeDateInfo, holidays, matchResult, plannedLeaves]);
 
   const handleSaveCurrentDay = useCallback(() => {
     if (!matchResult || !pdfResult || !selectedDate) return;
@@ -2687,6 +2806,150 @@ export default function App() {
     [activeDateInfo, excelEmployees, showToast]
   );
 
+  const backfillSnapshotsWithPlannedLeave = useCallback(
+    (entry: PlannedLeaveEntry) => {
+      const workdays = new Set(expandPlannedLeaveWorkdays(entry, holidays));
+      if (workdays.size === 0) return 0;
+      const remarkText = formatPlannedLeaveRemark(entry);
+      let backfilledCount = 0;
+
+      setDailySnapshots((prev) =>
+        prev.map((snap) => {
+          if (!workdays.has(snap.dateKey)) return snap;
+          let changed = false;
+          const nextRecords = snap.records.map((rec) => {
+            if (
+              rec.firstTime ||
+              rec.remark.trim() ||
+              !doesPlannedLeaveMatchEmployee(entry, {
+                positionId: rec.positionId,
+                resolvedId: rec.resolvedId,
+                fullName: rec.fullName,
+              })
+            ) {
+              return rec;
+            }
+            const isMissing =
+              rec.status === 'no_scan' ||
+              rec.status === 'incomplete_scan' ||
+              rec.status === 'not_in_pdf';
+            if (!isMissing) return rec;
+            changed = true;
+            backfilledCount++;
+            return { ...rec, remark: remarkText };
+          });
+          if (!changed) return snap;
+          const nextUnresolved = nextRecords.filter(
+            (r) =>
+              (r.status === 'late' ||
+                r.status === 'incomplete_scan' ||
+                r.status === 'no_scan' ||
+                r.status === 'early_out' ||
+                r.status === 'late_and_early_out') &&
+              !r.remark.trim()
+          ).length;
+          return {
+            ...snap,
+            records: nextRecords,
+            unresolvedCount: nextUnresolved,
+          };
+        })
+      );
+
+      return backfilledCount;
+    },
+    [holidays]
+  );
+
+  const handleAddPlannedLeave = useCallback(
+    (draft: Omit<PlannedLeaveEntry, 'id' | 'createdAt'>) => {
+      const entry: PlannedLeaveEntry = {
+        ...draft,
+        id: `pl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        createdAt: new Date().toISOString(),
+      };
+      setPlannedLeaves((prev) =>
+        [entry, ...prev].sort((a, b) =>
+          b.startDateKey.localeCompare(a.startDateKey)
+        )
+      );
+      backfillSnapshotsWithPlannedLeave(entry);
+      setPendingSheetChanges((prev) => [
+        ...prev.filter((p) => p.id !== `plan_${entry.id}`),
+        {
+          id: `plan_${entry.id}`,
+          dateKey: entry.startDateKey,
+          label: `แผนลาล่วงหน้า: ${entry.fullName} → ${entry.reason} (${formatThaiDateRange(
+            entry.startDateKey,
+            entry.endDateKey
+          )})`,
+        },
+      ]);
+      showToast(
+        `บันทึกแผน "${entry.reason}" ของ ${entry.fullName} (${formatThaiDateRange(
+          entry.startDateKey,
+          entry.endDateKey
+        )}) เรียบร้อยแล้ว`
+      );
+    },
+    [backfillSnapshotsWithPlannedLeave, showToast]
+  );
+
+  const handleUpdatePlannedLeave = useCallback(
+    (updated: PlannedLeaveEntry) => {
+      setPlannedLeaves((prev) =>
+        prev
+          .map((item) => (item.id === updated.id ? updated : item))
+          .sort((a, b) => b.startDateKey.localeCompare(a.startDateKey))
+      );
+      backfillSnapshotsWithPlannedLeave(updated);
+      setPendingSheetChanges((prev) => [
+        ...prev.filter((p) => p.id !== `plan_${updated.id}`),
+        {
+          id: `plan_${updated.id}`,
+          dateKey: updated.startDateKey,
+          label: `แก้ไขแผนลาล่วงหน้า: ${updated.fullName} → ${updated.reason}`,
+        },
+      ]);
+      showToast(`อัปเดตแผนการลาล่วงหน้าของ ${updated.fullName} เรียบร้อยแล้ว`);
+    },
+    [backfillSnapshotsWithPlannedLeave, showToast]
+  );
+
+  const handleDeletePlannedLeave = useCallback(
+    (id: string) => {
+      const target = plannedLeaves.find((item) => item.id === id);
+      setPlannedLeaves((prev) => prev.filter((item) => item.id !== id));
+      if (target) {
+        setPendingSheetChanges((prev) => [
+          ...prev.filter((p) => p.id !== `plan_${id}`),
+          {
+            id: `plan_del_${id}`,
+            dateKey: target.startDateKey,
+            label: `ลบแผนลาล่วงหน้า: ${target.fullName} (${target.reason})`,
+          },
+        ]);
+        showToast(`ลบแผนการลาล่วงหน้าของ ${target.fullName} แล้ว`);
+      }
+    },
+    [plannedLeaves, showToast]
+  );
+
+  const handleSyncPlannedLeavesToSheet = useCallback(() => {
+    openSaveConfirmation({
+      driveItems: [],
+      sheetSync: {
+        roster: excelEmployees,
+        snapshots: dailySnapshots,
+        plannedLeaves,
+        summaryLabel: `ซิงค์แผนการลาล่วงหน้า ${plannedLeaves.length} รายการ`,
+      },
+      title: 'ยืนยันซิงค์ทะเบียนการลาล่วงหน้าลง Google Sheets',
+      description:
+        'ระบบจะอัปเดตแท็บ "แผนการลาล่วงหน้า" ในไฟล์ Google Sheets เพื่อให้ทุกเครื่องใช้งานและเติมเหตุผลอัตโนมัติตรงกัน',
+    });
+  }, [dailySnapshots, excelEmployees, openSaveConfirmation, plannedLeaves]);
+
   const handleSyncPendingChangesToSheet = useCallback(() => {
     if (pendingSheetChanges.length === 0) return;
 
@@ -2720,13 +2983,14 @@ export default function App() {
       sheetSync: {
         roster: excelEmployees,
         snapshots: snapshotsToSync,
+        plannedLeaves,
         includeDailyTabsForDateKeys: affectedDateKeys,
-        summaryLabel: `อัปเดตเหตุผล/การลา ${pendingSheetChanges.length} รายการ (${affectedDateKeys.length} วันทำการ)`,
+        summaryLabel: `อัปเดตเหตุผล/แผนลา ${pendingSheetChanges.length} รายการ`,
       },
       extraDetails: previewItems,
       title: `ยืนยันอัปเดตการแก้ไข ${pendingSheetChanges.length} รายการลง Google Sheets`,
       description:
-        'ระบบจะบันทึกเหตุผล/การลาที่คุณเพิ่งเลือกลงในไฟล์ Google Sheets ทันที เพื่อให้ทุกเครื่องเห็นข้อมูลล่าสุดตรงกัน',
+        'ระบบจะบันทึกเหตุผล/การลาและทะเบียนแผนลาล่วงหน้าลงในไฟล์ Google Sheets ทันที เพื่อให้ทุกเครื่องเห็นข้อมูลล่าสุดตรงกัน',
     });
   }, [
     activeDateInfo,
@@ -2737,6 +3001,7 @@ export default function App() {
     pdfFileName,
     pdfResult,
     pendingSheetChanges,
+    plannedLeaves,
     selectedDate,
   ]);
 
@@ -2877,12 +3142,18 @@ export default function App() {
     showToast,
   ]);
 
+  const upcomingPlannedLeavesCount = useMemo(() => {
+    const todayKey = getTodayDateKey();
+    return plannedLeaves.filter((item) => item.endDateKey >= todayKey).length;
+  }, [plannedLeaves]);
+
   const viewTitleMap: Record<AppView, string> = {
     dashboard: 'แดชบอร์ดปฏิบัติงานรายวันและสะสมรายเดือน',
     audit:
       rules.auditMode === 'morning'
         ? 'ตรวจสอบเวลาเข้างานตอนเช้า (แยกรายวัน)'
         : 'ตารางตรวจสอบเวลารายวัน (ครบวัน)',
+    planned_leaves: 'ทะเบียนการลาล่วงหน้าและไปราชการ',
     pdf_names: 'รายชื่อ-นามสกุลที่อ่านได้จากไฟล์ PDF',
     anomalies: 'รายการผิดปกติและต้องตรวจสอบ',
     setup: 'นำเข้าไฟล์และตั้งค่าเกณฑ์เวลา',
@@ -2901,6 +3172,7 @@ export default function App() {
         onSelectView={handleSelectView}
         anomalyCount={matchResult?.summary.anomaliesCount ?? 0}
         savedDaysCount={dailySnapshots.length}
+        plannedLeavesCount={upcomingPlannedLeavesCount}
         excelFileName={excelFileName}
         pdfFileName={pdfFileName}
         reportDateRange={pdfResult?.dateRange ?? ''}
@@ -3187,6 +3459,19 @@ export default function App() {
                 />
               }
             />
+          ) : effectiveActiveView === 'planned_leaves' ? (
+            <PlannedLeavesPanel
+              entries={plannedLeaves}
+              roster={excelEmployees}
+              holidays={holidays}
+              driveConnected={Boolean(driveAccessToken)}
+              isDriveBusy={isDriveBusy}
+              onAddEntry={handleAddPlannedLeave}
+              onUpdateEntry={handleUpdatePlannedLeave}
+              onDeleteEntry={handleDeletePlannedLeave}
+              onSyncToSheet={handleSyncPlannedLeavesToSheet}
+              onOpenEmployeeProfile={(emp) => setProfileTarget(emp)}
+            />
           ) : isLoading || (isDriveBusy && dailySnapshots.length === 0) ? (
             <div className="space-y-4">
               {isDriveBusy && (
@@ -3354,6 +3639,22 @@ export default function App() {
                       >
                         เปิดหน้าตรวจสอบรายการผิดปกติ →
                       </button>
+                    </div>
+                  )}
+
+                  {plannedLeaveScanConflicts.length > 0 && (
+                    <div className="clay-yellow-card px-5 py-3.5 text-xs text-[#6B4308] space-y-1">
+                      <div className="font-semibold text-[#5C3906]">
+                        พบผู้ลงทะเบียนลาล่วงหน้าแต่วันนี้มาสแกนเข้างานจริง ({plannedLeaveScanConflicts.length} คน) — ระบบยึดเวลาสแกนจริงเป็นหลัก:
+                      </div>
+                      <div className="text-[11px] leading-relaxed">
+                        {plannedLeaveScanConflicts
+                          .map(
+                            (c) =>
+                              `${c.employeeName} (สแกน ${c.firstTime} น. · แผน: ${c.plannedReason})`
+                          )
+                          .join(' · ')}
+                      </div>
                     </div>
                   )}
 

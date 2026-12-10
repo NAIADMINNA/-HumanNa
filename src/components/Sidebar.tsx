@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  CalendarRange,
   ClipboardCheck,
   Cloud,
   CloudUpload,
@@ -19,6 +20,7 @@ import { GoogleGLogo } from './GoogleDriveSyncCard';
 export type AppView =
   | 'dashboard'
   | 'audit'
+  | 'planned_leaves'
   | 'pdf_names'
   | 'anomalies'
   | 'setup'
@@ -29,6 +31,7 @@ interface SidebarProps {
   onSelectView: (view: AppView) => void;
   anomalyCount: number;
   savedDaysCount: number;
+  plannedLeavesCount: number;
   excelFileName: string;
   pdfFileName: string;
   reportDateRange: string;
@@ -55,6 +58,7 @@ export function Sidebar({
   onSelectView,
   anomalyCount,
   savedDaysCount,
+  plannedLeavesCount,
   excelFileName,
   pdfFileName,
   reportDateRange,
@@ -89,6 +93,12 @@ export function Sidebar({
       count: savedDaysCount,
     },
     { id: 'audit', label: 'ตารางตรวจสอบรายวัน', icon: ClipboardCheck },
+    {
+      id: 'planned_leaves',
+      label: 'ทะเบียนการลาล่วงหน้า',
+      icon: CalendarRange,
+      count: plannedLeavesCount,
+    },
     { id: 'pdf_names', label: 'รายชื่อที่อ่านจาก PDF', icon: FileText, count: totalPdf },
     {
       id: 'anomalies',

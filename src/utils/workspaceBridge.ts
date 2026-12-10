@@ -228,6 +228,7 @@ function handleLoadSheet(spreadsheetId) {
   const sheets = ss.getSheets();
   const rosterSheet = ss.getSheetByName('รายชื่อบุคลากร') || sheets[0] || null;
   const recordsSheet = ss.getSheetByName('บันทึกเวลารายวัน');
+  const plannedSheet = ss.getSheetByName('แผนการลาล่วงหน้า');
 
   const rosterRows =
     rosterSheet && rosterSheet.getLastRow() > 0
@@ -239,6 +240,10 @@ function handleLoadSheet(spreadsheetId) {
     recordsSheet.getLastRow() > 0
       ? recordsSheet.getDataRange().getDisplayValues()
       : [];
+  const plannedLeaveRows =
+    plannedSheet && plannedSheet.getLastRow() > 0
+      ? plannedSheet.getDataRange().getDisplayValues()
+      : [];
 
   return {
     ok: true,
@@ -246,6 +251,7 @@ function handleLoadSheet(spreadsheetId) {
     spreadsheetUrl: ss.getUrl(),
     rosterRows: rosterRows,
     recordRows: recordRows,
+    plannedLeaveRows: plannedLeaveRows,
   };
 }
 

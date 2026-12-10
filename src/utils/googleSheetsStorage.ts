@@ -24,6 +24,7 @@ import {
   callWorkspaceBridge,
   isWorkspaceBridgeToken,
 } from './workspaceBridge';
+import type { PlannedLeaveEntry } from './plannedLeaves';
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
@@ -31,6 +32,7 @@ const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 export const SHEET_TAB_ROSTER = 'รายชื่อบุคลากร';
 export const SHEET_TAB_DAILY_SUMMARY = 'สรุปรายวัน';
 export const SHEET_TAB_DAILY_RECORDS = 'บันทึกเวลารายวัน';
+export const SHEET_TAB_PLANNED_LEAVES = 'แผนการลาล่วงหน้า';
 
 export interface SpreadsheetSyncResult {
   spreadsheetId: string;
@@ -319,6 +321,7 @@ export async function syncAttendanceToGoogleSheet(params: {
   spreadsheetTitle?: string;
   roster: ExcelEmployee[];
   snapshots: DailyAuditSnapshot[];
+  plannedLeaves?: PlannedLeaveEntry[];
   rules?: AttendanceRules;
   includeDailyTabsForDateKeys?: string[];
 }): Promise<SpreadsheetSyncResult> {
@@ -329,6 +332,7 @@ export async function syncAttendanceToGoogleSheet(params: {
     spreadsheetTitle = DEFAULT_SHEET_TITLE,
     roster,
     snapshots,
+    plannedLeaves,
     rules = DEFAULT_RULES,
     includeDailyTabsForDateKeys,
   } = params;
@@ -375,6 +379,9 @@ export async function syncAttendanceToGoogleSheet(params: {
       secondaryTabSummary,
       SHEET_TAB_DAILY_RECORDS
     );
+  }
+  if (plannedLeaves !== undefined) {
+    requiredTabs.push(SHEET_TAB_PLANNED_LEAVES);
   }
   if (requiredTabs.length === 0) {
     requiredTabs.push(SHEET_TAB_ROSTER);
@@ -616,6 +623,41 @@ export async function syncAttendanceToGoogleSheet(params: {
         rows: dayRows,
       });
     }
+  }
+
+  if (plannedLeaves !== undefined) {
+    const plannedRows: Array<Array<string | number>> = [
+      [
+        'รหัสแผนลา',
+        'เลขตำแหน่ง',
+        'ชื่อ-สกุล',
+        'ประเภท',
+        'ตำแหน่ง',
+        'ประเภทการลา/เหตุผล',
+        'วันเริ่มต้น',
+        'วันสิ้นสุด',
+        'เว้นวันหยุด',
+        'หมายเหตุ/เลขที่ใบลา',
+        'วันที่บันทึก',
+      ],
+      ...plannedLeaves.map((item) => [
+        item.id,
+        item.positionId || '',
+        item.fullName || '',
+        item.employmentType || '',
+        item.positionTitle || '',
+        item.reason || '',
+        item.startDateKey || '',
+        item.endDateKey || item.startDateKey || '',
+        item.excludeWeekendsAndHolidays ? 'ใช่' : 'ไม่',
+        item.note || '',
+        item.createdAt || '',
+      ]),
+    ];
+    tabPayloads.push({
+      title: SHEET_TAB_PLANNED_LEAVES,
+      rows: plannedRows,
+    });
   }
 
   if (usingBridge) {
@@ -891,8 +933,61 @@ function parseDailyRecordRows(rows: string[][]): DailyAuditSnapshot[] {
   return snapshots.sort((a, b) => a.dateKey.localeCompare(b.dateKey));
 }
 
+function parsePlannedLeaveDateKey(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const normalized = normalizeDateKey(s);
+  return /^\d{4}-\d{2}-\d{2}$/.test(normalized.dateKey)
+    ? normalized.dateKey
+    : '';
+}
+
+function parsePlannedLeaveRows(rows: string[][]): PlannedLeaveEntry[] {
+  if (rows.length < 2) return [];
+  const entries: PlannedLeaveEntry[] = [];
+
+  for (let i = 1; i < rows.length; i++) {
+    const row = rows[i] ?? [];
+    const id = String(row[0] ?? '').trim() || `sheet-pl-${i}`;
+    const positionId = String(row[1] ?? '').trim();
+    const fullName = String(row[2] ?? '').replace(/\s+/g, ' ').trim();
+    const employmentType = String(row[3] ?? '').trim();
+    const positionTitle = String(row[4] ?? '').trim();
+    const reason = String(row[5] ?? '').trim();
+    const startDateKey = parsePlannedLeaveDateKey(row[6]);
+    const endDateKey = parsePlannedLeaveDateKey(row[7]) || startDateKey;
+    const excludeRaw = String(row[8] ?? '').trim().toLowerCase();
+    const excludeWeekendsAndHolidays =
+      excludeRaw === '' ||
+      excludeRaw === 'ใช่' ||
+      excludeRaw === 'true' ||
+      excludeRaw === 'yes' ||
+      excludeRaw === '1';
+    const note = String(row[9] ?? '').trim();
+    const createdAt = String(row[10] ?? '').trim() || new Date().toISOString();
+
+    if (!fullName || !reason || !startDateKey) continue;
+    entries.push({
+      id,
+      positionId,
+      fullName,
+      employmentType,
+      positionTitle,
+      reason,
+      startDateKey,
+      endDateKey: endDateKey >= startDateKey ? endDateKey : startDateKey,
+      excludeWeekendsAndHolidays,
+      note,
+      createdAt,
+    });
+  }
+
+  return entries.sort((a, b) => b.startDateKey.localeCompare(a.startDateKey));
+}
+
 /**
- * Load roster and/or daily snapshots back from a Google Sheet.
+ * Load roster, daily snapshots, and planned leave entries back from a Google Sheet.
  * Always inspects spreadsheet metadata first instead of assuming "Sheet1".
  */
 export async function loadAttendanceFromGoogleSheet(
@@ -903,6 +998,7 @@ export async function loadAttendanceFromGoogleSheet(
   spreadsheetUrl: string;
   roster: ExcelEmployee[];
   snapshots: DailyAuditSnapshot[];
+  plannedLeaves?: PlannedLeaveEntry[];
 }> {
   if (isWorkspaceBridgeToken(accessToken)) {
     const res = await callWorkspaceBridge<{
@@ -910,6 +1006,7 @@ export async function loadAttendanceFromGoogleSheet(
       spreadsheetUrl?: string;
       rosterRows?: string[][];
       recordRows?: string[][];
+      plannedLeaveRows?: string[][];
     }>({
       action: 'loadSheet',
       spreadsheetId,
@@ -919,6 +1016,9 @@ export async function loadAttendanceFromGoogleSheet(
       spreadsheetUrl: res.spreadsheetUrl || buildGoogleSheetUrl(spreadsheetId),
       roster: parseRosterRows(res.rosterRows ?? []),
       snapshots: parseDailyRecordRows(res.recordRows ?? []),
+      plannedLeaves: Array.isArray(res.plannedLeaveRows)
+        ? parsePlannedLeaveRows(res.plannedLeaveRows)
+        : undefined,
     };
   }
 
@@ -934,12 +1034,25 @@ export async function loadAttendanceFromGoogleSheet(
   const recordsTab = tabTitles.includes(SHEET_TAB_DAILY_RECORDS)
     ? SHEET_TAB_DAILY_RECORDS
     : null;
+  const plannedLeavesTab = tabTitles.includes(SHEET_TAB_PLANNED_LEAVES)
+    ? SHEET_TAB_PLANNED_LEAVES
+    : null;
+
+  let rosterIdx = -1;
+  let recordsIdx = -1;
+  let plannedIdx = -1;
 
   if (rosterTab) {
+    rosterIdx = rangesToFetch.length;
     rangesToFetch.push(`${escapeSheetNameForA1(rosterTab)}!A:F`);
   }
   if (recordsTab && recordsTab !== rosterTab) {
+    recordsIdx = rangesToFetch.length;
     rangesToFetch.push(`${escapeSheetNameForA1(recordsTab)}!A:Q`);
+  }
+  if (plannedLeavesTab) {
+    plannedIdx = rangesToFetch.length;
+    rangesToFetch.push(`${escapeSheetNameForA1(plannedLeavesTab)}!A:K`);
   }
 
   if (rangesToFetch.length === 0) {
@@ -967,13 +1080,20 @@ export async function loadAttendanceFromGoogleSheet(
   };
 
   const valueRanges = data.valueRanges ?? [];
-  const rosterRows = valueRanges[0]?.values ?? [];
-  const recordRows = recordsTab ? valueRanges[1]?.values ?? [] : [];
+  const rosterRows = rosterIdx >= 0 ? valueRanges[rosterIdx]?.values ?? [] : [];
+  const recordRows =
+    recordsIdx >= 0 ? valueRanges[recordsIdx]?.values ?? [] : [];
+  const plannedLeaveRows =
+    plannedIdx >= 0 ? valueRanges[plannedIdx]?.values ?? [] : null;
 
   return {
     title: meta.properties?.title || DEFAULT_SHEET_TITLE,
     spreadsheetUrl: meta.spreadsheetUrl || buildGoogleSheetUrl(spreadsheetId),
     roster: parseRosterRows(rosterRows),
     snapshots: parseDailyRecordRows(recordRows),
+    plannedLeaves:
+      plannedLeaveRows !== null
+        ? parsePlannedLeaveRows(plannedLeaveRows)
+        : undefined,
   };
 }
