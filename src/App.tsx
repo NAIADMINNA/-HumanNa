@@ -938,6 +938,7 @@ export default function App() {
             );
           }
           if (sheetData.snapshots.length > 0) {
+            markArchiveClearedByAdmin(false);
             const sortedRemote = [...sheetData.snapshots].sort((a, b) =>
               a.dateKey.localeCompare(b.dateKey)
             );
@@ -1111,12 +1112,14 @@ export default function App() {
     targetDriveFolderId,
   ]);
 
-  // Auto-connect direct no-login Google Drive / Sheets bridge if configured on server
-  const bridgeBootstrappedRef = useRef(false);
-  useEffect(() => {
-    if (bridgeBootstrappedRef.current) return;
-    bridgeBootstrappedRef.current = true;
+  // Keep latest callbacks in refs so StrictMode remounts & state updates never abort initial bridge load
+  const loadLatestFromDriveRef = useRef(loadLatestFromDrive);
+  loadLatestFromDriveRef.current = loadLatestFromDrive;
+  const handleDriveErrorRef = useRef(handleDriveError);
+  handleDriveErrorRef.current = handleDriveError;
 
+  // Auto-connect direct no-login Google Drive / Sheets bridge if configured on server
+  useEffect(() => {
     let cancelled = false;
     void (async () => {
       const status = await checkWorkspaceBridgeStatus();
@@ -1134,13 +1137,13 @@ export default function App() {
         setDriveFolderName(folder.name);
         setDriveFiles(files);
         if (files.length > 0) {
-          await loadLatestFromDrive(WORKSPACE_BRIDGE_TOKEN, files, {
+          await loadLatestFromDriveRef.current(WORKSPACE_BRIDGE_TOKEN, files, {
             silentIfEmpty: true,
           });
         }
       } catch (err) {
         if (!cancelled) {
-          handleDriveError(
+          handleDriveErrorRef.current(
             err,
             'ไม่สามารถเชื่อมต่อ Google Drive / Sheets ผ่านโหมดไม่ต้อง Login ได้'
           );
@@ -1155,7 +1158,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [handleDriveError, loadLatestFromDrive, targetDriveFolderId]);
+  }, [targetDriveFolderId]);
 
   const handleRefreshDriveFiles = useCallback(
     async (folderOverride?: string) => {
@@ -3114,8 +3117,14 @@ export default function App() {
                 />
               }
             />
-          ) : isLoading ? (
+          ) : isLoading || (isDriveBusy && dailySnapshots.length === 0) ? (
             <div className="space-y-4">
+              {isDriveBusy && (
+                <div className="clay-mint-card px-4 py-3 text-xs font-medium text-emerald-900 flex items-center gap-2.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                  <span>กำลังดึงข้อมูลล่าสุดจาก Google Sheets และ Google Drive...</span>
+                </div>
+              )}
               <div className="grid grid-cols-2 md:grid-cols-6 gap-3.5">
                 {Array.from({ length: 6 }).map((_, i) => (
                   <div key={i} className="clay-subcard p-4 space-y-2 animate-pulse">

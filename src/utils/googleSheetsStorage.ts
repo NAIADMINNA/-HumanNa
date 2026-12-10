@@ -733,6 +733,16 @@ function parseRosterRows(rows: string[][]): ExcelEmployee[] {
   return employees;
 }
 
+function normalizeSheetTime(raw: unknown): string | null {
+  const s = String(raw ?? '').trim();
+  if (!s || s === '-') return null;
+  const m = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(s);
+  if (m) {
+    return `${m[1].padStart(2, '0')}:${m[2]}`;
+  }
+  return s;
+}
+
 function parseDailyRecordRows(rows: string[][]): DailyAuditSnapshot[] {
   if (rows.length < 2) return [];
 
@@ -758,8 +768,8 @@ function parseDailyRecordRows(rows: string[][]): DailyAuditSnapshot[] {
 
     const employmentType = String(row[5] ?? '').trim() || 'ไม่ระบุประเภท';
     const positionTitle = String(row[6] ?? '').trim() || 'ไม่ระบุตำแหน่ง';
-    const firstTime = String(row[7] ?? '').trim() || null;
-    const lastTime = String(row[8] ?? '').trim() || null;
+    const firstTime = normalizeSheetTime(row[7]);
+    const lastTime = normalizeSheetTime(row[8]);
     const lateMinutes = Number(row[9] ?? 0) || 0;
     const earlyLeaveMinutes = Number(row[10] ?? 0) || 0;
     const workMinutesRaw = String(row[11] ?? '').trim();
