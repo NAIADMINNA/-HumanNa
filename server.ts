@@ -434,7 +434,8 @@ async function startServer() {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
     app.use('/Human', express.static(distPath));
-    app.get(/^(?:\/Human)?\/(assets|api)\//, (_req, res) => {
+    app.use('/-HumanNa', express.static(distPath));
+    app.get(/^(?:\/(?:Human|-HumanNa))?\/(assets|api)\//, (_req, res) => {
       res.status(404).end();
     });
     app.get('*', (_req, res) => {

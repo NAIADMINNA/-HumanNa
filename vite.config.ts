@@ -9,7 +9,7 @@ export default defineConfig(({ command }) => {
     command === 'serve'
       ? '/'
       : process.env.VITE_BASE_PATH ||
-        (process.env.GITHUB_ACTIONS === 'true' ? '/-HumanNa/' : '/-HumanNa/');
+        (process.env.GITHUB_ACTIONS === 'true' ? '/-HumanNa/' : '/');
 
   return {
     base,

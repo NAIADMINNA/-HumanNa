@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CloudUpload, Lock, Menu, Table2, Unlock, Upload, X } from 'lucide-react';
+import { CloudUpload, Lock, Menu, RefreshCw, Table2, Unlock, Upload, X } from 'lucide-react';
 import type {
   AttendanceRules,
   ExcelEmployee,
@@ -655,14 +655,17 @@ export default function App() {
       const currentDateKey = selectedDate
         ? normalizeDateKey(selectedDate).dateKey
         : null;
-      const stillExists =
-        currentDateKey &&
-        nextSnapshots.some((s) => s.dateKey === currentDateKey);
+      const matchingExisting = currentDateKey
+        ? nextSnapshots.find((s) => s.dateKey === currentDateKey) ?? null
+        : null;
 
-      if (!stillExists || forceReloadLatest) {
-        const latest = nextSnapshots[nextSnapshots.length - 1];
+      if (!matchingExisting || forceReloadLatest) {
+        const targetSnap =
+          matchingExisting && forceReloadLatest
+            ? matchingExisting
+            : nextSnapshots[nextSnapshots.length - 1];
         const syntheticEmployees: PdfEmployee[] = [];
-        for (const rec of latest.records) {
+        for (const rec of targetSnap.records) {
           if (rec.status !== 'not_in_pdf' && rec.resolvedId) {
             syntheticEmployees.push({
               employeeId: rec.resolvedId,
@@ -672,7 +675,7 @@ export default function App() {
               pageNumber: 1,
               punches: [
                 {
-                  date: latest.rawDate,
+                  date: targetSnap.rawDate,
                   firstTime: rec.firstTime,
                   lastTime: rec.lastTime,
                   pageNumber: 1,
@@ -682,16 +685,16 @@ export default function App() {
           }
         }
         setPdfResult({
-          reportTitle: `รายงานข้อมูลดิบ ${latest.thaiDateLabel}`,
-          dateRange: latest.thaiDateLabel,
+          reportTitle: `รายงานข้อมูลดิบ ${targetSnap.thaiDateLabel}`,
+          dateRange: targetSnap.thaiDateLabel,
           pageCount: 1,
           employees: syntheticEmployees,
-          availableDates: [latest.rawDate],
+          availableDates: [targetSnap.rawDate],
           crossPageFixedCount: 0,
         });
         setPdfBuffer(null);
-        setPdfFileName(latest.pdfFileName);
-        setSelectedDate(latest.rawDate);
+        setPdfFileName(targetSnap.pdfFileName);
+        setSelectedDate(targetSnap.rawDate);
         setRemarks({});
         setStatusFilter('all');
       }
@@ -893,7 +896,7 @@ export default function App() {
     async (
       token: string,
       files: SavedDriveFile[],
-      options: { silentIfEmpty?: boolean } = {}
+      options: { silentIfEmpty?: boolean; silentToast?: boolean; background?: boolean } = {}
     ) => {
       const latestSheet =
         files.find(
@@ -904,13 +907,15 @@ export default function App() {
       const latestPdf = files.find((f) => f.role === 'attendance_pdf');
 
       if (!latestSheet && !latestArchive && !latestExcel && !latestPdf) {
-        if (!options.silentIfEmpty) {
+        if (!options.silentIfEmpty && !options.silentToast) {
           showToast('ยังไม่พบข้อมูลหรือไฟล์ที่บันทึกไว้ในโฟลเดอร์นี้');
         }
         return;
       }
 
-      setIsDriveBusy(true);
+      if (!options.background) {
+        setIsDriveBusy(true);
+      }
       setErrorMessage(null);
       try {
         const restoredParts: string[] = [];
@@ -1040,14 +1045,20 @@ export default function App() {
 
         if (restoredParts.length > 0) {
           setHasUnsavedLocalUpload(false);
-          showToast(
-            `โหลดข้อมูลจาก Google Sheets / Drive สำเร็จ (${restoredParts.join(', ')})`
-          );
+          if (!options.silentToast) {
+            showToast(
+              `โหลดข้อมูลจาก Google Sheets / Drive สำเร็จ (${restoredParts.join(', ')})`
+            );
+          }
         }
       } catch (err) {
-        handleDriveError(err, 'ไม่สามารถโหลดข้อมูลจาก Google Sheets / Drive ได้');
+        if (!options.background) {
+          handleDriveError(err, 'ไม่สามารถโหลดข้อมูลจาก Google Sheets / Drive ได้');
+        }
       } finally {
-        setIsDriveBusy(false);
+        if (!options.background) {
+          setIsDriveBusy(false);
+        }
       }
     },
     [
@@ -1112,11 +1123,55 @@ export default function App() {
     targetDriveFolderId,
   ]);
 
-  // Keep latest callbacks in refs so StrictMode remounts & state updates never abort initial bridge load
+  // Keep latest state/callbacks in refs for real-time bridge sync
   const loadLatestFromDriveRef = useRef(loadLatestFromDrive);
   loadLatestFromDriveRef.current = loadLatestFromDrive;
   const handleDriveErrorRef = useRef(handleDriveError);
   handleDriveErrorRef.current = handleDriveError;
+  const isDriveBusyRef = useRef(isDriveBusy);
+  isDriveBusyRef.current = isDriveBusy;
+  const hasPendingEditsRef = useRef(false);
+  hasPendingEditsRef.current =
+    pendingSheetChanges.length > 0 || hasUnsavedLocalUpload;
+  const lastLiveSyncAtRef = useRef(0);
+
+  const syncFromBridgeNow = useCallback(
+    async (options: { background?: boolean; silentToast?: boolean } = {}) => {
+      if (isDriveBusyRef.current) return;
+      if (options.background && hasPendingEditsRef.current) return;
+      lastLiveSyncAtRef.current = Date.now();
+      if (!options.background) {
+        setIsDriveBusy(true);
+      }
+      try {
+        const { folder, files } = await listDriveAppFiles(
+          WORKSPACE_BRIDGE_TOKEN,
+          targetDriveFolderId
+        );
+        setDriveFolderName(folder.name);
+        setDriveFiles(files);
+        if (files.length > 0) {
+          await loadLatestFromDriveRef.current(WORKSPACE_BRIDGE_TOKEN, files, {
+            silentIfEmpty: true,
+            silentToast: options.silentToast,
+            background: options.background,
+          });
+        }
+      } catch (err) {
+        if (!options.background) {
+          handleDriveErrorRef.current(
+            err,
+            'ไม่สามารถเชื่อมต่อ Google Drive / Sheets ผ่านโหมดไม่ต้อง Login ได้'
+          );
+        }
+      } finally {
+        if (!options.background) {
+          setIsDriveBusy(false);
+        }
+      }
+    },
+    [targetDriveFolderId]
+  );
 
   // Auto-connect direct no-login Google Drive / Sheets bridge if configured on server
   useEffect(() => {
@@ -1127,38 +1182,39 @@ export default function App() {
 
       setWorkspaceBridgeEnabled(true);
       setDriveAccessToken((prev) => prev || WORKSPACE_BRIDGE_TOKEN);
-      setIsDriveBusy(true);
-      try {
-        const { folder, files } = await listDriveAppFiles(
-          WORKSPACE_BRIDGE_TOKEN,
-          targetDriveFolderId
-        );
-        if (cancelled) return;
-        setDriveFolderName(folder.name);
-        setDriveFiles(files);
-        if (files.length > 0) {
-          await loadLatestFromDriveRef.current(WORKSPACE_BRIDGE_TOKEN, files, {
-            silentIfEmpty: true,
-          });
-        }
-      } catch (err) {
-        if (!cancelled) {
-          handleDriveErrorRef.current(
-            err,
-            'ไม่สามารถเชื่อมต่อ Google Drive / Sheets ผ่านโหมดไม่ต้อง Login ได้'
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setIsDriveBusy(false);
-        }
-      }
+      await syncFromBridgeNow({ background: false, silentToast: true });
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [targetDriveFolderId]);
+  }, [syncFromBridgeNow]);
+
+  // Real-time background refresh every 30s and whenever user returns to the tab
+  useEffect(() => {
+    if (!workspaceBridgeEnabled) return;
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncFromBridgeNow({ background: true, silentToast: true });
+      }
+    }, 30_000);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastLiveSyncAtRef.current < 10_000) return;
+      void syncFromBridgeNow({ background: true, silentToast: true });
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+    };
+  }, [syncFromBridgeNow, workspaceBridgeEnabled]);
 
   const handleRefreshDriveFiles = useCallback(
     async (folderOverride?: string) => {
@@ -2917,6 +2973,20 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {workspaceBridgeEnabled && (
+              <button
+                type="button"
+                onClick={() => void syncFromBridgeNow({ background: false, silentToast: false })}
+                disabled={isDriveBusy}
+                title="ดึงข้อมูลล่าสุดจาก Google Sheets ทันที"
+                className="clay-btn-emerald inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold disabled:opacity-50 whitespace-nowrap cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${isDriveBusy ? 'animate-spin' : ''}`}
+                />
+                <span className="hidden sm:inline">ซิงค์ล่าสุด</span>
+              </button>
+            )}
             {adminPinConfig.enabled && (
               <button
                 type="button"
