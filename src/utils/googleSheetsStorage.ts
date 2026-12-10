@@ -20,6 +20,10 @@ import {
   getMorningSlotMeta,
 } from './matcher';
 import { normalizeThaiName } from './thaiPdfDecoder';
+import {
+  callWorkspaceBridge,
+  isWorkspaceBridgeToken,
+} from './workspaceBridge';
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
@@ -337,10 +341,12 @@ export async function syncAttendanceToGoogleSheet(params: {
   const primaryTabSummary = `สรุปรายวัน (${m1.timeDot})`;
   const secondaryTabSummary = `สรุปรายวัน (${m2.timeDot})`;
 
+  const usingBridge = isWorkspaceBridgeToken(accessToken);
+
   let spreadsheetId = existingSpreadsheetId;
   let createdNew = false;
 
-  if (!spreadsheetId) {
+  if (!usingBridge && !spreadsheetId) {
     const created = await createGoogleSheetInFolder({
       accessToken,
       folderId,
@@ -393,30 +399,10 @@ export async function syncAttendanceToGoogleSheet(params: {
     }
   }
 
-  const { title, spreadsheetUrl, sheetIdByTitle } = await ensureTabsExist(
-    accessToken,
-    spreadsheetId,
-    requiredTabs
-  );
-
-  // Clear tabs before writing so stale trailing rows never remain
-  const rangesToClear = requiredTabs.map(
-    (tab) => `${escapeSheetNameForA1(tab)}!A:Z`
-  );
-  await googleApiFetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(
-      spreadsheetId
-    )}/values:batchClear`,
-    accessToken,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ranges: rangesToClear }),
-    }
-  );
-
-  const valueData: Array<{ range: string; values: Array<Array<string | number>> }> =
-    [];
+  const tabPayloads: Array<{
+    title: string;
+    rows: Array<Array<string | number>>;
+  }> = [];
 
   if (roster.length > 0) {
     const rosterRows: Array<Array<string | number>> = [
@@ -429,9 +415,9 @@ export async function syncAttendanceToGoogleSheet(params: {
         emp.rowIndex,
       ]),
     ];
-    valueData.push({
-      range: `${escapeSheetNameForA1(SHEET_TAB_ROSTER)}!A1`,
-      values: rosterRows,
+    tabPayloads.push({
+      title: SHEET_TAB_ROSTER,
+      rows: rosterRows,
     });
   }
 
@@ -477,9 +463,9 @@ export async function syncAttendanceToGoogleSheet(params: {
         ];
       }),
     ];
-    valueData.push({
-      range: `${escapeSheetNameForA1(SHEET_TAB_DAILY_SUMMARY)}!A1`,
-      values: dualSummaryRows,
+    tabPayloads.push({
+      title: SHEET_TAB_DAILY_SUMMARY,
+      rows: dualSummaryRows,
     });
 
     const buildSingleSummaryRows = (
@@ -518,13 +504,13 @@ export async function syncAttendanceToGoogleSheet(params: {
       ]),
     ];
 
-    valueData.push({
-      range: `${escapeSheetNameForA1(primaryTabSummary)}!A1`,
-      values: buildSingleSummaryRows(sortedPrimary, m1.label),
+    tabPayloads.push({
+      title: primaryTabSummary,
+      rows: buildSingleSummaryRows(sortedPrimary, m1.label),
     });
-    valueData.push({
-      range: `${escapeSheetNameForA1(secondaryTabSummary)}!A1`,
-      values: buildSingleSummaryRows(sortedSecondary, m2.label),
+    tabPayloads.push({
+      title: secondaryTabSummary,
+      rows: buildSingleSummaryRows(sortedSecondary, m2.label),
     });
 
     // Master records tab: columns A-Q kept 100% compatible with loadAttendanceFromGoogleSheet,
@@ -584,9 +570,9 @@ export async function syncAttendanceToGoogleSheet(params: {
       }
     }
 
-    valueData.push({
-      range: `${escapeSheetNameForA1(SHEET_TAB_DAILY_RECORDS)}!A1`,
-      values: recordRows,
+    tabPayloads.push({
+      title: SHEET_TAB_DAILY_RECORDS,
+      rows: recordRows,
     });
 
     // Individual day tabs showing BOTH time formats side-by-side (no position ID clutter)
@@ -625,17 +611,63 @@ export async function syncAttendanceToGoogleSheet(params: {
           ];
         }),
       ];
-      valueData.push({
-        range: `${escapeSheetNameForA1(tabName)}!A1`,
-        values: dayRows,
+      tabPayloads.push({
+        title: tabName,
+        rows: dayRows,
       });
     }
   }
 
+  if (usingBridge) {
+    const res = await callWorkspaceBridge<SpreadsheetSyncResult>({
+      action: 'syncSheet',
+      folderId,
+      existingSpreadsheetId: existingSpreadsheetId ?? '',
+      spreadsheetTitle,
+      tabs: tabPayloads,
+    });
+    return {
+      spreadsheetId: res.spreadsheetId,
+      spreadsheetTitle: res.spreadsheetTitle || spreadsheetTitle,
+      spreadsheetUrl:
+        res.spreadsheetUrl || buildGoogleSheetUrl(res.spreadsheetId),
+      createdNew: Boolean(res.createdNew),
+      updatedTabs: res.updatedTabs ?? requiredTabs,
+    };
+  }
+
+  const targetSpreadsheetId = spreadsheetId!;
+  const { title, spreadsheetUrl, sheetIdByTitle } = await ensureTabsExist(
+    accessToken,
+    targetSpreadsheetId,
+    requiredTabs
+  );
+
+  // Clear tabs before writing so stale trailing rows never remain
+  const rangesToClear = requiredTabs.map(
+    (tab) => `${escapeSheetNameForA1(tab)}!A:Z`
+  );
+  await googleApiFetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(
+      targetSpreadsheetId
+    )}/values:batchClear`,
+    accessToken,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ranges: rangesToClear }),
+    }
+  );
+
+  const valueData = tabPayloads.map((tab) => ({
+    range: `${escapeSheetNameForA1(tab.title)}!A1`,
+    values: tab.rows,
+  }));
+
   if (valueData.length > 0) {
     await googleApiFetch(
       `${SHEETS_API_BASE}/${encodeURIComponent(
-        spreadsheetId
+        targetSpreadsheetId
       )}/values:batchUpdate`,
       accessToken,
       {
@@ -652,10 +684,10 @@ export async function syncAttendanceToGoogleSheet(params: {
   const styledSheetIds = requiredTabs
     .map((tab) => sheetIdByTitle.get(tab))
     .filter((id): id is number => typeof id === 'number');
-  await styleHeaderRows(accessToken, spreadsheetId, styledSheetIds);
+  await styleHeaderRows(accessToken, targetSpreadsheetId, styledSheetIds);
 
   return {
-    spreadsheetId,
+    spreadsheetId: targetSpreadsheetId,
     spreadsheetTitle: title,
     spreadsheetUrl,
     createdNew,
@@ -862,6 +894,24 @@ export async function loadAttendanceFromGoogleSheet(
   roster: ExcelEmployee[];
   snapshots: DailyAuditSnapshot[];
 }> {
+  if (isWorkspaceBridgeToken(accessToken)) {
+    const res = await callWorkspaceBridge<{
+      title?: string;
+      spreadsheetUrl?: string;
+      rosterRows?: string[][];
+      recordRows?: string[][];
+    }>({
+      action: 'loadSheet',
+      spreadsheetId,
+    });
+    return {
+      title: res.title || DEFAULT_SHEET_TITLE,
+      spreadsheetUrl: res.spreadsheetUrl || buildGoogleSheetUrl(spreadsheetId),
+      roster: parseRosterRows(res.rosterRows ?? []),
+      snapshots: parseDailyRecordRows(res.recordRows ?? []),
+    };
+  }
+
   const meta = await fetchSpreadsheetMetadata(accessToken, spreadsheetId);
   const tabTitles = (meta.sheets ?? [])
     .map((s) => s.properties?.title)

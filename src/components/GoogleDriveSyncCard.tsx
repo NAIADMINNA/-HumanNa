@@ -2,13 +2,17 @@ import { useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   CloudDownload,
   CloudUpload,
+  Copy,
   ExternalLink,
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  Globe,
   History,
   Link2,
   Loader2,
@@ -26,10 +30,12 @@ import {
   type SavedDriveFile,
 } from '../utils/googleDriveStorage';
 import { buildGoogleSheetUrl } from '../utils/googleSheetsStorage';
+import { APPS_SCRIPT_BRIDGE_TEMPLATE } from '../utils/workspaceBridge';
 
 interface GoogleDriveSyncCardProps {
   user: User | null;
   isConnected: boolean;
+  isBridgeMode?: boolean;
   isSigningIn: boolean;
   isDriveBusy: boolean;
   driveFolderId: string;
@@ -141,6 +147,7 @@ function roleLabel(role: DriveFileRole): {
 export function GoogleDriveSyncCard({
   user,
   isConnected,
+  isBridgeMode = false,
   isSigningIn,
   isDriveBusy,
   driveFolderId,
@@ -166,10 +173,22 @@ export function GoogleDriveSyncCard({
   onClearLocalCache,
 }: GoogleDriveSyncCardProps) {
   const [isEditingFolder, setIsEditingFolder] = useState(false);
+  const [showBridgeGuide, setShowBridgeGuide] = useState(false);
+  const [copiedScript, setCopiedScript] = useState(false);
   const [folderInput, setFolderInput] = useState(
     buildDriveFolderUrl(driveFolderId)
   );
   const [folderInputError, setFolderInputError] = useState<string | null>(null);
+
+  const handleCopyAppsScript = async () => {
+    try {
+      await navigator.clipboard.writeText(APPS_SCRIPT_BRIDGE_TEMPLATE);
+      setCopiedScript(true);
+      window.setTimeout(() => setCopiedScript(false), 2500);
+    } catch {
+      // Clipboard API may be blocked in restricted contexts
+    }
+  };
 
   const canSaveAnything =
     hasLocalExcelBuffer || hasLocalPdfBuffer || savedDaysCount > 0;
@@ -228,6 +247,22 @@ export function GoogleDriveSyncCard({
               {isSigningIn ? 'กำลังเชื่อมต่อ...' : 'Sign in with Google'}
             </span>
           </button>
+        ) : isBridgeMode ? (
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="clay-mint-card px-3.5 py-2 flex items-center gap-2.5 text-xs">
+              <div className="w-7 h-7 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                <Globe className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 leading-tight">
+                <div className="font-semibold text-[#123866]">
+                  เชื่อมตรง Google Drive / Sheets แล้ว
+                </div>
+                <div className="text-[11px] text-emerald-800/90">
+                  โหมดไม่ต้อง Login · ทุกเครื่องใช้งานฐานข้อมูลเดียวกัน
+                </div>
+              </div>
+            </div>
+          </div>
         ) : (
           <div className="flex items-center gap-2.5 flex-wrap">
             <div className="clay-mint-card px-3.5 py-2 flex items-center gap-2.5 text-xs">
@@ -578,6 +613,91 @@ export function GoogleDriveSyncCard({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Multi-Device Direct No-Login Bridge Setup Guide */}
+      {!isBridgeMode && (
+        <div className="rounded-2xl border border-sky-200/80 bg-[#F4F9FF] p-3.5 space-y-3 text-xs">
+          <button
+            type="button"
+            onClick={() => setShowBridgeGuide((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Globe className="w-4 h-4 text-[#1F74EC] shrink-0" />
+              <span className="font-semibold text-[#123866]">
+                ตั้งค่าให้เครื่องอื่นใช้งาน Google Drive / Sheets ร่วมกันได้โดยไม่ต้อง Login (Apps Script Bridge)
+              </span>
+            </div>
+            {showBridgeGuide ? (
+              <ChevronUp className="w-4 h-4 text-[#486B94] shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-[#486B94] shrink-0" />
+            )}
+          </button>
+
+          {showBridgeGuide && (
+            <div className="pt-2 border-t border-sky-200/70 space-y-3 text-[#2B4E77] leading-relaxed">
+              <ol className="list-decimal pl-5 space-y-1.5">
+                <li>
+                  เปิดไฟล์ Google Sheets <strong>&ldquo;ฐานข้อมูลตรวจเวลาปฏิบัติงาน&rdquo;</strong> แล้วไปที่เมนู{' '}
+                  <strong>ส่วนขยาย (Extensions) → Apps Script</strong>
+                </li>
+                <li>
+                  ลบโค้ดเดิมออกแล้ววางโค้ดด้านล่าง จากนั้นแก้ไขค่า{' '}
+                  <code className="px-1.5 py-0.5 rounded bg-white border border-sky-200 font-mono text-[11px]">
+                    BRIDGE_SECRET
+                  </code>{' '}
+                  เป็นรหัสลับที่คุณตั้งเอง (เช่น รหัส 16 ตัวขึ้นไป)
+                </li>
+                <li>
+                  กด <strong>ทำให้ใช้งานได้ (Deploy) → การทำให้ใช้งานได้รายการใหม่ (New deployment)</strong> เลือกประเภท{' '}
+                  <strong>เว็บแอป (Web app)</strong>, ดำเนินการในฐานะ: <strong>ฉัน (Me)</strong>, ผู้ที่มีสิทธิ์เข้าถึง:{' '}
+                  <strong>ทุกคน (Anyone)</strong> แล้วคัดลอก <strong>Web app URL</strong>
+                </li>
+                <li>
+                  นำค่าทั้ง 2 ตัวไปใส่ในเมนู <strong>Settings → Secrets</strong> ของ AI Studio:
+                  <div className="mt-1 flex flex-wrap gap-1.5 font-mono text-[11px]">
+                    <span className="px-2 py-0.5 rounded-lg bg-white border border-sky-200 text-[#123866]">
+                      GOOGLE_APPS_SCRIPT_URL
+                    </span>
+                    <span className="px-2 py-0.5 rounded-lg bg-white border border-sky-200 text-[#123866]">
+                      GOOGLE_APPS_SCRIPT_SECRET
+                    </span>
+                  </div>
+                  เมื่อบันทึก Secrets แล้ว ทุกเครื่องที่เปิดเว็บนี้จะเชื่อมตรงกับ Google Drive และ Google Sheets เดียวกันทันทีโดยไม่ต้องล็อกอินครับ
+                </li>
+              </ol>
+
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-[11px] font-semibold text-[#123866]">
+                  โค้ด Google Apps Script (Code.gs)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyAppsScript()}
+                  className="clay-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                >
+                  {copiedScript ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>คัดลอกโค้ดแล้ว!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>คัดลอกโค้ด Apps Script</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <pre className="max-h-56 overflow-auto rounded-xl bg-slate-900 text-sky-100 p-3 text-[11px] font-mono leading-relaxed select-all">
+                {APPS_SCRIPT_BRIDGE_TEMPLATE}
+              </pre>
+            </div>
+          )}
         </div>
       )}
     </section>

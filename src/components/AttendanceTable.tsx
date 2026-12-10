@@ -35,6 +35,12 @@ interface AttendanceTableProps {
   onConfirmId: (recordKey: string, pdfId: string) => void;
   onUpdateRemark: (recordKey: string, remark: string) => void;
   onOpenBatchLeave?: (record: MatchedAttendanceRecord) => void;
+  onOpenEmployeeProfile?: (target: {
+    fullName: string;
+    positionId?: string;
+    positionTitle?: string;
+    employmentType?: string;
+  }) => void;
 }
 
 const INLINE_QUICK_PRESETS = QUICK_REASON_PRESETS.slice(0, 6);
@@ -121,6 +127,7 @@ export function AttendanceTable({
   onConfirmId,
   onUpdateRemark,
   onOpenBatchLeave,
+  onOpenEmployeeProfile,
 }: AttendanceTableProps) {
   const isMorning = auditMode === 'morning';
   const showEveningColumn = !isMorning || hasEveningData;
@@ -398,9 +405,27 @@ export function AttendanceTable({
 
                     {/* Name & Metadata (Zero-pill unboxed typography) */}
                     <td className="py-2.5 px-3">
-                      <div className="font-medium text-slate-900 leading-snug">
-                        {r.employee.fullName}
-                      </div>
+                      {onOpenEmployeeProfile ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenEmployeeProfile({
+                              fullName: r.employee.fullName,
+                              positionId: r.resolvedId || r.employee.positionId,
+                              positionTitle: r.employee.positionTitle,
+                              employmentType: r.employee.employmentType,
+                            })
+                          }
+                          title="คลิกดูประวัติรายบุคคลและพิมพ์ A4"
+                          className="text-left font-medium text-[#123866] hover:text-[#1D6FEB] hover:underline leading-snug cursor-pointer"
+                        >
+                          {r.employee.fullName}
+                        </button>
+                      ) : (
+                        <div className="font-medium text-slate-900 leading-snug">
+                          {r.employee.fullName}
+                        </div>
+                      )}
                       <div className="mt-0.5 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
                         <span>{r.employee.positionTitle}</span>
                         <span aria-hidden="true">·</span>

@@ -166,6 +166,206 @@ app.post('/api/ocr-pdf', async (req, res) => {
   }
 });
 
+const ALLOWED_BRIDGE_ACTIONS = new Set([
+  'getFolder',
+  'listFiles',
+  'downloadFile',
+  'uploadFile',
+  'deleteFile',
+  'loadSheet',
+  'syncSheet',
+]);
+
+const DRIVE_ID_REGEX = /^[a-zA-Z0-9_-]{10,120}$/;
+
+function getValidatedAppsScriptConfig(): {
+  url: string;
+  secret: string;
+} | null {
+  const rawUrl = (process.env.GOOGLE_APPS_SCRIPT_URL ?? '').trim();
+  const secret = (process.env.GOOGLE_APPS_SCRIPT_SECRET ?? '').trim();
+  if (!rawUrl || !secret) return null;
+
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return null;
+    const isAllowedHost =
+      parsed.hostname === 'script.google.com' ||
+      parsed.hostname === 'script.googleusercontent.com';
+    if (!isAllowedHost || !parsed.pathname.startsWith('/macros/s/')) {
+      return null;
+    }
+    return { url: parsed.toString(), secret };
+  } catch {
+    return null;
+  }
+}
+
+function isValidOptionalDriveId(value: unknown): boolean {
+  if (value === undefined || value === null || value === '') return true;
+  return typeof value === 'string' && DRIVE_ID_REGEX.test(value.trim());
+}
+
+app.get('/api/workspace-bridge/status', (_req, res) => {
+  const cfg = getValidatedAppsScriptConfig();
+  res.json({
+    enabled: Boolean(cfg),
+    hasUrl: Boolean((process.env.GOOGLE_APPS_SCRIPT_URL ?? '').trim()),
+    hasSecret: Boolean((process.env.GOOGLE_APPS_SCRIPT_SECRET ?? '').trim()),
+  });
+});
+
+app.post('/api/workspace-bridge', async (req, res) => {
+  const cfg = getValidatedAppsScriptConfig();
+  if (!cfg) {
+    res.status(503).json({
+      error:
+        'ยังไม่ได้ตั้งค่าการเชื่อมตรง Google Drive / Sheets (GOOGLE_APPS_SCRIPT_URL และ GOOGLE_APPS_SCRIPT_SECRET) ใน Settings > Secrets',
+    });
+    return;
+  }
+
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const action = typeof body.action === 'string' ? body.action.trim() : '';
+
+    if (!ALLOWED_BRIDGE_ACTIONS.has(action)) {
+      res.status(400).json({ error: 'คำสั่งเชื่อมต่อไม่ถูกต้อง' });
+      return;
+    }
+
+    const idFields = [
+      'folderId',
+      'fileId',
+      'spreadsheetId',
+      'existingFileId',
+      'existingSpreadsheetId',
+    ] as const;
+
+    for (const field of idFields) {
+      if (!isValidOptionalDriveId(body[field])) {
+        res.status(400).json({ error: `รูปแบบรหัสอ้างอิงไม่ถูกต้อง (${field})` });
+        return;
+      }
+    }
+
+    const sanitizedPayload: Record<string, unknown> = {
+      action,
+      secret: cfg.secret,
+    };
+
+    if (typeof body.folderId === 'string' && body.folderId.trim()) {
+      sanitizedPayload.folderId = body.folderId.trim();
+    }
+    if (typeof body.fileId === 'string' && body.fileId.trim()) {
+      sanitizedPayload.fileId = body.fileId.trim();
+    }
+    if (typeof body.spreadsheetId === 'string' && body.spreadsheetId.trim()) {
+      sanitizedPayload.spreadsheetId = body.spreadsheetId.trim();
+    }
+    if (typeof body.existingFileId === 'string' && body.existingFileId.trim()) {
+      sanitizedPayload.existingFileId = body.existingFileId.trim();
+    }
+    if (
+      typeof body.existingSpreadsheetId === 'string' &&
+      body.existingSpreadsheetId.trim()
+    ) {
+      sanitizedPayload.existingSpreadsheetId = body.existingSpreadsheetId.trim();
+    }
+    if (action === 'uploadFile') {
+      if (
+        typeof body.fileName !== 'string' ||
+        !body.fileName.trim() ||
+        body.fileName.length > 255
+      ) {
+        res.status(400).json({ error: 'ชื่อไฟล์ไม่ถูกต้อง' });
+        return;
+      }
+      if (typeof body.base64Data !== 'string') {
+        res.status(400).json({ error: 'ข้อมูลไฟล์ไม่ถูกต้อง' });
+        return;
+      }
+      sanitizedPayload.fileName = body.fileName.trim();
+      sanitizedPayload.mimeType =
+        typeof body.mimeType === 'string'
+          ? body.mimeType.slice(0, 120)
+          : 'application/octet-stream';
+      sanitizedPayload.base64Data = body.base64Data;
+      sanitizedPayload.role =
+        typeof body.role === 'string' ? body.role.slice(0, 40) : '';
+    }
+    if (action === 'syncSheet') {
+      if (!Array.isArray(body.tabs)) {
+        res.status(400).json({ error: 'ข้อมูลแผ่นงานไม่ถูกต้อง' });
+        return;
+      }
+      sanitizedPayload.spreadsheetTitle =
+        typeof body.spreadsheetTitle === 'string'
+          ? body.spreadsheetTitle.trim().slice(0, 120)
+          : 'ฐานข้อมูลตรวจเวลาปฏิบัติงาน';
+      sanitizedPayload.tabs = body.tabs;
+    }
+
+    const upstream = await fetch(cfg.url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify(sanitizedPayload),
+      redirect: 'follow',
+    });
+
+    const rawText = await upstream.text();
+    let parsed: { ok?: boolean; error?: string; [key: string]: unknown } | null =
+      null;
+
+    try {
+      parsed = JSON.parse(rawText) as {
+        ok?: boolean;
+        error?: string;
+        [key: string]: unknown;
+      };
+    } catch {
+      const looksLikeHtml =
+        rawText.trimStart().startsWith('<') ||
+        (upstream.headers.get('content-type') ?? '').includes('text/html');
+      if (looksLikeHtml) {
+        res.status(502).json({
+          error:
+            'ไม่สามารถเชื่อมต่อ Apps Script ได้ — กรุณาตรวจสอบการ Deploy Web App ให้ตั้งค่า Execute as: Me และ Who has access: Anyone',
+        });
+        return;
+      }
+      res.status(502).json({
+        error: `Apps Script ตอบกลับข้อมูลไม่ถูกต้อง (HTTP ${upstream.status})`,
+      });
+      return;
+    }
+
+    if (!upstream.ok || parsed?.ok === false) {
+      const errMsg =
+        typeof parsed?.error === 'string' && parsed.error.trim()
+          ? parsed.error.trim()
+          : `การเชื่อมต่อ Google Drive / Sheets ขัดข้อง (HTTP ${upstream.status})`;
+      res.status(parsed?.error === 'Unauthorized' ? 403 : 502).json({
+        error:
+          parsed?.error === 'Unauthorized'
+            ? 'รหัสลับ GOOGLE_APPS_SCRIPT_SECRET ไม่ตรงกับค่าใน Apps Script กรุณาตรวจสอบให้ตรงกัน'
+            : errMsg,
+      });
+      return;
+    }
+
+    res.json(parsed);
+  } catch (err) {
+    const message =
+      err instanceof Error
+        ? err.message
+        : 'เกิดข้อผิดพลาดขณะเชื่อมต่อ Google Drive / Sheets';
+    res.status(502).json({ error: message });
+  }
+});
+
 const NOOP_VITE_CLIENT_JS = `
 const sheetsMap = new Map();
 export function updateStyle(id, content) {

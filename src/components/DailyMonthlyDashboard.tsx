@@ -14,6 +14,7 @@ import {
   Printer,
   Search,
   Trash2,
+  User,
   Users,
 } from 'lucide-react';
 import type {
@@ -47,6 +48,16 @@ import {
   type CalendarDayMeta,
 } from './MiniMonthCalendar';
 import { detectLatePatterns } from '../utils/patternDetector';
+import {
+  computeFiscalLeaveSummaries,
+  exportFiscalLeaveSummaryToExcel,
+  filterSnapshotsByFiscalPeriod,
+  formatFiscalPeriodLabel,
+  getAvailableFiscalYears,
+  getFiscalRound,
+  type FiscalEvaluationPeriod,
+} from '../utils/fiscalLeaveSummary';
+import type { IndividualProfileTarget } from './IndividualAttendanceProfileModal';
 
 interface DailyMonthlyDashboardProps {
   snapshots: DailyAuditSnapshot[];
@@ -74,12 +85,13 @@ interface DailyMonthlyDashboardProps {
     secondarySnapshots: DailyAuditSnapshot[];
     secondaryRollups: EmployeeMonthlyRollup[];
   }) => void;
+  onOpenEmployeeProfile: (target: IndividualProfileTarget) => void;
   onOpenSetup: () => void;
   canSaveCurrentDay: boolean;
   currentDayLabel: string;
 }
 
-type TableViewMode = 'summary' | 'matrix';
+type TableViewMode = 'summary' | 'matrix' | 'fiscal_leave';
 type PersonFilter =
   | 'all'
   | 'alert_late'
@@ -193,6 +205,7 @@ export function DailyMonthlyDashboard({
   onDeleteAllSnapshots,
   onSaveCurrentDay,
   onPrintMonthlyReport,
+  onOpenEmployeeProfile,
   onOpenSetup,
   canSaveCurrentDay,
   currentDayLabel,
@@ -208,6 +221,11 @@ export function DailyMonthlyDashboard({
     return Array.from(set).sort().reverse();
   }, [snapshots]);
 
+  const availableFiscalYears = useMemo(
+    () => getAvailableFiscalYears(primarySnapshots),
+    [primarySnapshots]
+  );
+
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [selectedWeek, setSelectedWeek] = useState<WeekFilterValue>('all');
   const [calendarOpen, setCalendarOpen] = useState(false);
@@ -215,11 +233,111 @@ export function DailyMonthlyDashboard({
     () => availableMonths[0] ?? ''
   );
   const [tableView, setTableView] = useState<TableViewMode>('summary');
+  const [fiscalPeriod, setFiscalPeriod] = useState<FiscalEvaluationPeriod>(() => {
+    const latestSnap = primarySnapshots[primarySnapshots.length - 1];
+    return latestSnap ? getFiscalRound(latestSnap.dateKey) : 'round1';
+  });
+  const [selectedFiscalYear, setSelectedFiscalYear] = useState<number>(
+    () => availableFiscalYears[0] ?? new Date().getFullYear() + 543
+  );
   const [personFilter, setPersonFilter] = useState<PersonFilter>('all');
   const [showAllPatterns, setShowAllPatterns] = useState(false);
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [positionFilter, setPositionFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  const effectiveFiscalYear = availableFiscalYears.includes(selectedFiscalYear)
+    ? selectedFiscalYear
+    : availableFiscalYears[0] ?? selectedFiscalYear;
+
+  const fiscalPrimarySnapshots = useMemo(
+    () =>
+      filterSnapshotsByFiscalPeriod(
+        primarySnapshots,
+        effectiveFiscalYear,
+        fiscalPeriod
+      ),
+    [primarySnapshots, effectiveFiscalYear, fiscalPeriod]
+  );
+
+  const fiscalSecondarySnapshots = useMemo(
+    () =>
+      filterSnapshotsByFiscalPeriod(
+        secondarySnapshots,
+        effectiveFiscalYear,
+        fiscalPeriod
+      ),
+    [secondarySnapshots, effectiveFiscalYear, fiscalPeriod]
+  );
+
+  const fiscalLeaveSummaries = useMemo(
+    () =>
+      computeFiscalLeaveSummaries(
+        fiscalPrimarySnapshots,
+        fiscalSecondarySnapshots
+      ),
+    [fiscalPrimarySnapshots, fiscalSecondarySnapshots]
+  );
+
+  const filteredFiscalLeaveSummaries = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return fiscalLeaveSummaries.filter((emp) => {
+      if (typeFilter !== 'all' && emp.employmentType !== typeFilter) {
+        return false;
+      }
+      if (positionFilter !== 'all' && emp.positionTitle !== positionFilter) {
+        return false;
+      }
+      if (q) {
+        const hay =
+          `${emp.fullName} ${emp.positionTitle} ${emp.employmentType}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [fiscalLeaveSummaries, positionFilter, searchQuery, typeFilter]);
+
+  const fiscalLeaveTotals = useMemo(() => {
+    let sick = 0;
+    let personal = 0;
+    let vacation = 0;
+    let otherLeave = 0;
+    let totalLeave = 0;
+    let official = 0;
+    let forgot = 0;
+    let unexplained = 0;
+    let late1 = 0;
+    let lateMin1 = 0;
+    for (const r of filteredFiscalLeaveSummaries) {
+      sick += r.sickLeaveDays;
+      personal += r.personalLeaveDays;
+      vacation += r.vacationLeaveDays;
+      otherLeave += r.otherLeaveDays;
+      totalLeave += r.totalLeaveDays;
+      official += r.officialDutyDays;
+      forgot += r.forgotScanDays;
+      unexplained += r.unexplainedMissingDays;
+      late1 += r.lateCount1;
+      lateMin1 += r.lateMinutes1;
+    }
+    return {
+      sick,
+      personal,
+      vacation,
+      otherLeave,
+      totalLeave,
+      official,
+      forgot,
+      unexplained,
+      late1,
+      lateMin1,
+    };
+  }, [filteredFiscalLeaveSummaries]);
+
+  const fiscalPeriodLabel = formatFiscalPeriodLabel(
+    effectiveFiscalYear,
+    fiscalPeriod
+  );
 
   const effectiveSelectedMonth = useMemo(() => {
     if (selectedMonth === 'all') return 'all';
@@ -1576,18 +1694,22 @@ export function DailyMonthlyDashboard({
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div>
                 <h3 className="font-display text-sm font-semibold text-[#123866]">
-                  รายชื่อและสถิติสะสมรายบุคคล ({filteredRollups.length} คน)
+                  {tableView === 'fiscal_leave'
+                    ? `สรุปยอดวันลาสะสมตามรอบประเมิน (${filteredFiscalLeaveSummaries.length} คน)`
+                    : `รายชื่อและสถิติสะสมรายบุคคล (${filteredRollups.length} คน)`}
                 </h3>
                 <p className="text-[11px] text-[#557DA8] mt-0.5">
-                  เรียงผู้มาสายไว้ด้านบน ส่วนรายชื่ออื่นเรียงตามลำดับ ข้าราชการ → พนักงานราชการ → พนักงานกองทุน → ลูกจ้างชั่วคราว
+                  {tableView === 'fiscal_leave'
+                    ? `${fiscalPeriodLabel} · คลิกที่ชื่อบุคลากรเพื่อเปิดการ์ดประวัติรายบุคคลและพิมพ์ PDF (A4)`
+                    : 'เรียงผู้มาสายไว้ด้านบน ส่วนรายชื่ออื่นเรียงตามลำดับ ข้าราชการ → พนักงานราชการ → พนักงานกองทุน → ลูกจ้างชั่วคราว · คลิกชื่อเพื่อดูประวัติรายบุคคล'}
                 </p>
               </div>
 
-              <div className="inline-flex items-center gap-1 p-1 clay-track self-start sm:self-auto shrink-0">
+              <div className="inline-flex flex-wrap items-center gap-1 p-1 clay-track self-start sm:self-auto shrink-0">
                 <button
                   type="button"
                   onClick={() => setTableView('summary')}
-                  className={`px-3 py-1.5 text-xs font-medium transition-all whitespace-nowrap ${
+                  className={`px-3 py-1.5 text-xs font-medium transition-all whitespace-nowrap cursor-pointer ${
                     tableView === 'summary'
                       ? 'clay-tab-active font-semibold'
                       : 'text-[#426A99] hover:text-[#154A9B]'
@@ -1598,7 +1720,7 @@ export function DailyMonthlyDashboard({
                 <button
                   type="button"
                   onClick={() => setTableView('matrix')}
-                  className={`px-3 py-1.5 text-xs font-medium transition-all whitespace-nowrap ${
+                  className={`px-3 py-1.5 text-xs font-medium transition-all whitespace-nowrap cursor-pointer ${
                     tableView === 'matrix'
                       ? 'clay-tab-active font-semibold'
                       : 'text-[#426A99] hover:text-[#154A9B]'
@@ -1606,59 +1728,184 @@ export function DailyMonthlyDashboard({
                 >
                   ตารางเทียบรายวัน ({monthSnapshots.length} วัน)
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setTableView('fiscal_leave')}
+                  className={`px-3 py-1.5 text-xs font-medium transition-all whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer ${
+                    tableView === 'fiscal_leave'
+                      ? 'clay-tab-active font-semibold'
+                      : 'text-[#426A99] hover:text-[#154A9B]'
+                  }`}
+                >
+                  <CalendarDays className="w-3.5 h-3.5" />
+                  <span>สรุปวันลาตามรอบประเมิน</span>
+                </button>
               </div>
             </div>
 
+            {tableView === 'fiscal_leave' && (
+              <div className="rounded-2xl bg-[#F2F8FF] border border-sky-200/80 p-3.5 space-y-3">
+                <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-semibold text-[#123866] mr-1">
+                      รอบประเมินการลา:
+                    </span>
+                    {(
+                      [
+                        { id: 'round1', label: 'รอบ 1 (1 ต.ค.–31 มี.ค.)' },
+                        { id: 'round2', label: 'รอบ 2 (1 เม.ย.–30 ก.ย.)' },
+                        { id: 'full_fiscal', label: 'ทั้งปีงบประมาณ' },
+                        { id: 'all_time', label: 'ทั้งหมดในคลัง' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setFiscalPeriod(opt.id)}
+                        className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                          fiscalPeriod === opt.id
+                            ? 'clay-btn-primary text-white'
+                            : 'bg-white text-[#244E80] border border-sky-200 hover:bg-sky-50'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                    {fiscalPeriod !== 'all_time' &&
+                      availableFiscalYears.length > 0 && (
+                        <select
+                          aria-label="เลือกปีงบประมาณ"
+                          value={effectiveFiscalYear}
+                          onChange={(e) =>
+                            setSelectedFiscalYear(Number(e.target.value))
+                          }
+                          className="clay-input px-2.5 py-1.5 text-xs font-mono font-semibold"
+                        >
+                          {availableFiscalYears.map((fy) => (
+                            <option key={fy} value={fy}>
+                              ปีงบประมาณ {fy}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={filteredFiscalLeaveSummaries.length === 0}
+                    onClick={() =>
+                      exportFiscalLeaveSummaryToExcel(
+                        filteredFiscalLeaveSummaries,
+                        fiscalPeriodLabel,
+                        rules
+                      )
+                    }
+                    className="clay-btn-emerald inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap self-start lg:self-auto disabled:opacity-40 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>ส่งออก Excel สรุปวันลารอบประเมิน</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                  <div className="clay-subcard px-3.5 py-2.5">
+                    <div className="text-[11px] text-[#4C7098]">
+                      รวมวันลาทุกประเภท ({fiscalPrimarySnapshots.length} วันทำการ)
+                    </div>
+                    <div className="mt-0.5 font-mono text-lg font-bold text-[#123866] tabular-nums">
+                      {fiscalLeaveTotals.totalLeave}{' '}
+                      <span className="text-[11px] font-sans font-normal text-[#4C7098]">
+                        วัน
+                      </span>
+                    </div>
+                  </div>
+                  <div className="clay-subcard px-3.5 py-2.5">
+                    <div className="text-[11px] text-[#4C7098]">
+                      ป่วย / กิจ / พักผ่อน
+                    </div>
+                    <div className="mt-0.5 font-mono text-sm font-bold text-sky-900 tabular-nums">
+                      ป่วย {fiscalLeaveTotals.sick} · กิจ {fiscalLeaveTotals.personal} · พักผ่อน {fiscalLeaveTotals.vacation}
+                    </div>
+                  </div>
+                  <div className="clay-subcard px-3.5 py-2.5">
+                    <div className="text-[11px] text-[#4C7098]">
+                      ไปราชการ/อบรม · ลืมสแกน
+                    </div>
+                    <div className="mt-0.5 font-mono text-sm font-bold text-amber-800 tabular-nums">
+                      ราชการ {fiscalLeaveTotals.official} วัน · ลืมสแกน {fiscalLeaveTotals.forgot} วัน
+                    </div>
+                  </div>
+                  <div className="clay-subcard px-3.5 py-2.5">
+                    <div className="text-[11px] text-[#4C7098]">
+                      ไม่พบสแกนรอชี้แจง
+                    </div>
+                    <div className="mt-0.5 font-mono text-lg font-bold text-rose-700 tabular-nums">
+                      {fiscalLeaveTotals.unexplained}{' '}
+                      <span className="text-[11px] font-sans font-normal text-rose-700">
+                        วัน
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Second Toolbar Row: Status Filter + Search + Type & Position Filters */}
             <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2.5">
-              <div className="flex items-center gap-1 p-1 clay-track overflow-x-auto">
-                {(
-                  [
-                    { id: 'all', label: `ทั้งหมด (${filterCounts.all})` },
-                    ...(lateAlertConfig.enabled && filterCounts.alertLate > 0
-                      ? [
-                          {
-                            id: 'alert_late' as PersonFilter,
-                            label: `เข้าเกณฑ์เตือน (${filterCounts.alertLate})`,
-                          },
-                        ]
-                      : []),
-                    ...(patternSummary.counts.totalFlagged > 0
-                      ? [
-                          {
-                            id: 'pattern_risk' as PersonFilter,
-                            label: `พฤติกรรมเสี่ยง (${patternSummary.counts.totalFlagged})`,
-                          },
-                        ]
-                      : []),
-                    {
-                      id: 'has_late',
-                      label: `เคยมาสาย (${filterCounts.hasLate})`,
-                    },
-                    {
-                      id: 'has_absent',
-                      label: `เคยไม่มา/ไม่พบสแกน (${filterCounts.hasAbsent})`,
-                    },
-                    {
-                      id: 'perfect',
-                      label: `มาทันเวลาทุกวัน (${filterCounts.perfect})`,
-                    },
-                  ] as Array<{ id: PersonFilter; label: string }>
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setPersonFilter(tab.id)}
-                    className={`px-2.5 py-1.5 text-xs font-medium transition-all whitespace-nowrap ${
-                      personFilter === tab.id
-                        ? 'clay-tab-active font-semibold'
-                        : 'text-[#426A99] hover:text-[#154A9B]'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
+              {tableView === 'fiscal_leave' ? (
+                <div className="text-xs text-[#4C7098] font-medium">
+                  แสดงยอดสะสมจากบันทึกในคลัง {fiscalPrimarySnapshots.length} วันทำการ ({fiscalPeriodLabel})
+                </div>
+              ) : (
+                <div className="flex items-center gap-1 p-1 clay-track overflow-x-auto">
+                  {(
+                    [
+                      { id: 'all', label: `ทั้งหมด (${filterCounts.all})` },
+                      ...(lateAlertConfig.enabled && filterCounts.alertLate > 0
+                        ? [
+                            {
+                              id: 'alert_late' as PersonFilter,
+                              label: `เข้าเกณฑ์เตือน (${filterCounts.alertLate})`,
+                            },
+                          ]
+                        : []),
+                      ...(patternSummary.counts.totalFlagged > 0
+                        ? [
+                            {
+                              id: 'pattern_risk' as PersonFilter,
+                              label: `พฤติกรรมเสี่ยง (${patternSummary.counts.totalFlagged})`,
+                            },
+                          ]
+                        : []),
+                      {
+                        id: 'has_late',
+                        label: `เคยมาสาย (${filterCounts.hasLate})`,
+                      },
+                      {
+                        id: 'has_absent',
+                        label: `เคยไม่มา/ไม่พบสแกน (${filterCounts.hasAbsent})`,
+                      },
+                      {
+                        id: 'perfect',
+                        label: `มาทันเวลาทุกวัน (${filterCounts.perfect})`,
+                      },
+                    ] as Array<{ id: PersonFilter; label: string }>
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setPersonFilter(tab.id)}
+                      className={`px-2.5 py-1.5 text-xs font-medium transition-all whitespace-nowrap ${
+                        personFilter === tab.id
+                          ? 'clay-tab-active font-semibold'
+                          : 'text-[#426A99] hover:text-[#154A9B]'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                 <div className="relative sm:w-56">
@@ -1759,7 +2006,22 @@ export function DailyMonthlyDashboard({
                         </td>
                         <td className="py-3 px-3 text-[13px] font-medium text-slate-900">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span>{emp.fullName}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenEmployeeProfile({
+                                  fullName: emp.fullName,
+                                  positionId: emp.positionId,
+                                  positionTitle: emp.positionTitle,
+                                  employmentType: emp.employmentType,
+                                })
+                              }
+                              title="คลิกดูประวัติรายบุคคลและพิมพ์ A4"
+                              className="inline-flex items-center gap-1 text-left font-medium text-[#123866] hover:text-[#1D6FEB] hover:underline cursor-pointer"
+                            >
+                              <User className="w-3.5 h-3.5 text-[#5883B3] shrink-0" />
+                              <span>{emp.fullName}</span>
+                            </button>
                             {isAlert && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-100 border border-rose-300 text-rose-800 text-[10px] font-semibold whitespace-nowrap">
                                 <AlertTriangle className="w-3 h-3" />
@@ -1838,6 +2100,185 @@ export function DailyMonthlyDashboard({
                   })}
                 </tbody>
               </table>
+            ) : tableView === 'fiscal_leave' ? (
+              filteredFiscalLeaveSummaries.length === 0 ? (
+                <div className="p-10 text-center text-xs text-[#557DA8]">
+                  ไม่พบข้อมูลวันทำการในช่วง {fiscalPeriodLabel}
+                </div>
+              ) : (
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="clay-table-head border-b border-sky-200/70 text-[11px] text-[#476F9C] font-semibold">
+                      <th className="py-3 pl-5 pr-2 w-10 text-right font-mono">#</th>
+                      <th className="py-3 px-3 min-w-[210px]">
+                        ชื่อ-สกุล (คลิกดูประวัติรายบุคคล)
+                      </th>
+                      <th className="py-3 px-3 min-w-[120px]">ประเภท</th>
+                      <th className="py-3 px-2.5 text-right whitespace-nowrap">
+                        วันบันทึก
+                      </th>
+                      <th className="py-3 px-2.5 text-right text-sky-900 whitespace-nowrap">
+                        ลาป่วย
+                      </th>
+                      <th className="py-3 px-2.5 text-right text-indigo-900 whitespace-nowrap">
+                        ลากิจ
+                      </th>
+                      <th className="py-3 px-2.5 text-right text-emerald-800 whitespace-nowrap">
+                        ลาพักผ่อน
+                      </th>
+                      <th className="py-3 px-2.5 text-right text-[#123866] bg-sky-50/70 whitespace-nowrap">
+                        รวมวันลา
+                      </th>
+                      <th className="py-3 px-2.5 text-right text-amber-800 whitespace-nowrap">
+                        ราชการ/อบรม
+                      </th>
+                      <th className="py-3 px-2.5 text-right text-orange-800 whitespace-nowrap">
+                        ลืมสแกน
+                      </th>
+                      <th className="py-3 px-2.5 text-right text-rose-700 whitespace-nowrap">
+                        รอชี้แจง
+                      </th>
+                      <th className="py-3 pl-2.5 pr-5 text-right text-amber-800 whitespace-nowrap">
+                        มาสาย ({m1.time})
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredFiscalLeaveSummaries.map((emp, idx) => (
+                      <tr
+                        key={emp.identityKey}
+                        className="hover:bg-sky-50/40 transition-colors"
+                      >
+                        <td className="py-2.5 pl-5 pr-2 text-right font-mono text-slate-400 tabular-nums">
+                          {idx + 1}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenEmployeeProfile({
+                                fullName: emp.fullName,
+                                positionId: emp.positionId,
+                                positionTitle: emp.positionTitle,
+                                employmentType: emp.employmentType,
+                              })
+                            }
+                            title="คลิกดูประวัติรายบุคคลและพิมพ์ A4"
+                            className="inline-flex items-center gap-1 text-left text-[13px] font-medium text-[#123866] hover:text-[#1D6FEB] hover:underline cursor-pointer"
+                          >
+                            <User className="w-3.5 h-3.5 text-[#5883B3] shrink-0" />
+                            <span>{emp.fullName}</span>
+                          </button>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {emp.positionTitle || 'ไม่ระบุตำแหน่ง'}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-xs text-slate-700 whitespace-nowrap">
+                          {emp.employmentType}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-600">
+                          {emp.totalDaysTracked}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                          {emp.sickLeaveDays > 0 ? (
+                            <span className="font-semibold text-sky-800">
+                              {emp.sickLeaveDays}
+                            </span>
+                          ) : (
+                            <span className="text-slate-300">0</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                          {emp.personalLeaveDays > 0 ? (
+                            <span className="font-semibold text-indigo-800">
+                              {emp.personalLeaveDays}
+                            </span>
+                          ) : (
+                            <span className="text-slate-300">0</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                          {emp.vacationLeaveDays > 0 ? (
+                            <span className="font-semibold text-emerald-700">
+                              {emp.vacationLeaveDays}
+                            </span>
+                          ) : (
+                            <span className="text-slate-300">0</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums bg-sky-50/40 font-bold text-[#123866]">
+                          {emp.totalLeaveDays}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                          {emp.officialDutyDays > 0 ? (
+                            <span className="font-semibold text-amber-800">
+                              {emp.officialDutyDays}
+                            </span>
+                          ) : (
+                            <span className="text-slate-300">0</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                          {emp.forgotScanDays > 0 ? (
+                            <span className="font-semibold text-orange-700">
+                              {emp.forgotScanDays}
+                            </span>
+                          ) : (
+                            <span className="text-slate-300">0</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                          {emp.unexplainedMissingDays > 0 ? (
+                            <span className="font-semibold text-rose-700">
+                              {emp.unexplainedMissingDays}
+                            </span>
+                          ) : (
+                            <span className="text-slate-300">0</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 pl-2.5 pr-5 text-right font-mono tabular-nums whitespace-nowrap">
+                          {emp.lateCount1 > 0 ? (
+                            <span className="font-semibold text-amber-700">
+                              {emp.lateCount1} ครั้ง ({emp.lateMinutes1} น.)
+                            </span>
+                          ) : (
+                            <span className="text-slate-300">0</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                    <tr className="bg-[#EBF5FF]/80 font-bold text-[#123866]">
+                      <td colSpan={4} className="py-3 pl-5 pr-3 text-right">
+                        รวมทั้งหมด ({filteredFiscalLeaveSummaries.length} คน)
+                      </td>
+                      <td className="py-3 px-2.5 text-right font-mono tabular-nums text-sky-900">
+                        {fiscalLeaveTotals.sick}
+                      </td>
+                      <td className="py-3 px-2.5 text-right font-mono tabular-nums text-indigo-900">
+                        {fiscalLeaveTotals.personal}
+                      </td>
+                      <td className="py-3 px-2.5 text-right font-mono tabular-nums text-emerald-800">
+                        {fiscalLeaveTotals.vacation}
+                      </td>
+                      <td className="py-3 px-2.5 text-right font-mono tabular-nums bg-sky-100/70">
+                        {fiscalLeaveTotals.totalLeave}
+                      </td>
+                      <td className="py-3 px-2.5 text-right font-mono tabular-nums text-amber-900">
+                        {fiscalLeaveTotals.official}
+                      </td>
+                      <td className="py-3 px-2.5 text-right font-mono tabular-nums text-orange-800">
+                        {fiscalLeaveTotals.forgot}
+                      </td>
+                      <td className="py-3 px-2.5 text-right font-mono tabular-nums text-rose-700">
+                        {fiscalLeaveTotals.unexplained}
+                      </td>
+                      <td className="py-3 pl-2.5 pr-5 text-right font-mono tabular-nums text-amber-800 whitespace-nowrap">
+                        {fiscalLeaveTotals.late1} ครั้ง ({fiscalLeaveTotals.lateMin1} น.)
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              )
             ) : (
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
@@ -1865,9 +2306,21 @@ export function DailyMonthlyDashboard({
                       className="transition-colors hover:bg-sky-50/50"
                     >
                       <td className="py-2.5 pl-5 pr-3 sticky left-0 bg-white/95 z-10 border-r border-sky-100/70">
-                        <div className="text-[13px] font-medium text-[#143254] truncate max-w-[230px]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenEmployeeProfile({
+                              fullName: emp.fullName,
+                              positionId: emp.positionId,
+                              positionTitle: emp.positionTitle,
+                              employmentType: emp.employmentType,
+                            })
+                          }
+                          title="คลิกดูประวัติรายบุคคลและพิมพ์ A4"
+                          className="text-left text-[13px] font-medium text-[#143254] hover:text-[#1D6FEB] hover:underline truncate max-w-[230px] block cursor-pointer"
+                        >
                           {emp.fullName}
-                        </div>
+                        </button>
                         <div className="text-[11px] text-slate-500 truncate max-w-[230px] mt-0.5">
                           {emp.positionTitle || 'ไม่ระบุตำแหน่ง'} ·{' '}
                           {emp.employmentType}

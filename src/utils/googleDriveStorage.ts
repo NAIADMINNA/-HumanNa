@@ -1,4 +1,10 @@
 import type { DailyAuditSnapshot } from './dailyArchive';
+import {
+  arrayBufferToBase64,
+  base64ToArrayBuffer,
+  callWorkspaceBridge,
+  isWorkspaceBridgeToken,
+} from './workspaceBridge';
 
 export type DriveFileRole =
   | 'google_sheet'
@@ -115,6 +121,18 @@ export async function getDriveFolderMetadata(
   accessToken: string,
   folderId: string
 ): Promise<DriveFolderInfo> {
+  if (isWorkspaceBridgeToken(accessToken)) {
+    const res = await callWorkspaceBridge<{ folder: DriveFolderInfo }>({
+      action: 'getFolder',
+      folderId,
+    });
+    return {
+      id: res.folder?.id || folderId,
+      name: res.folder?.name || DRIVE_APP_FOLDER_NAME,
+      webViewLink: res.folder?.webViewLink || buildDriveFolderUrl(folderId),
+    };
+  }
+
   const params = new URLSearchParams({
     fields: 'id,name,mimeType,webViewLink',
     supportsAllDrives: 'true',
@@ -183,6 +201,46 @@ export async function listDriveAppFiles(
   accessToken: string,
   targetFolderId: string = DEFAULT_DRIVE_FOLDER_ID
 ): Promise<{ folder: DriveFolderInfo; files: SavedDriveFile[] }> {
+  if (isWorkspaceBridgeToken(accessToken)) {
+    const res = await callWorkspaceBridge<{
+      folder: DriveFolderInfo;
+      files: Array<{
+        id: string;
+        name: string;
+        mimeType: string;
+        modifiedTime: string;
+        size?: number;
+        webViewLink?: string;
+      }>;
+    }>({
+      action: 'listFiles',
+      folderId: targetFolderId,
+    });
+    const files: SavedDriveFile[] = [];
+    for (const f of res.files ?? []) {
+      const role = inferRole(f);
+      if (!role) continue;
+      files.push({
+        id: f.id,
+        name: f.name,
+        mimeType: f.mimeType,
+        modifiedTime: f.modifiedTime,
+        size: Number(f.size ?? 0) || 0,
+        role,
+        webViewLink: f.webViewLink,
+      });
+    }
+    return {
+      folder: {
+        id: res.folder?.id || targetFolderId,
+        name: res.folder?.name || DRIVE_APP_FOLDER_NAME,
+        webViewLink:
+          res.folder?.webViewLink || buildDriveFolderUrl(targetFolderId),
+      },
+      files,
+    };
+  }
+
   const folder = await getDriveFolderMetadata(accessToken, targetFolderId);
 
   const q = `'${escapeQueryValue(folder.id)}' in parents and trashed=false`;
@@ -248,6 +306,45 @@ export async function uploadFileToDrive(params: {
     role,
     existingFileId,
   } = params;
+
+  if (isWorkspaceBridgeToken(accessToken)) {
+    let rawBuffer: ArrayBuffer;
+    if (data instanceof Blob) {
+      rawBuffer = await data.arrayBuffer();
+    } else if (typeof data === 'string') {
+      rawBuffer = new TextEncoder().encode(data).buffer;
+    } else {
+      rawBuffer = data;
+    }
+    const base64Data = arrayBufferToBase64(rawBuffer);
+    const res = await callWorkspaceBridge<{
+      file: {
+        id: string;
+        name: string;
+        mimeType: string;
+        modifiedTime: string;
+        size?: number;
+        webViewLink?: string;
+      };
+    }>({
+      action: 'uploadFile',
+      folderId,
+      fileName,
+      mimeType,
+      base64Data,
+      role,
+      existingFileId: existingFileId ?? '',
+    });
+    return {
+      id: res.file.id,
+      name: res.file.name,
+      mimeType: res.file.mimeType,
+      modifiedTime: res.file.modifiedTime,
+      size: Number(res.file.size ?? 0) || rawBuffer.byteLength,
+      role,
+      webViewLink: res.file.webViewLink,
+    };
+  }
 
   const metadata: Record<string, unknown> = {
     name: fileName,
@@ -320,6 +417,14 @@ export async function downloadDriveFileBuffer(
   accessToken: string,
   fileId: string
 ): Promise<ArrayBuffer> {
+  if (isWorkspaceBridgeToken(accessToken)) {
+    const res = await callWorkspaceBridge<{ base64: string }>({
+      action: 'downloadFile',
+      fileId,
+    });
+    return base64ToArrayBuffer(res.base64 || '');
+  }
+
   const resp = await driveFetch(
     `${DRIVE_API_BASE}/files/${encodeURIComponent(
       fileId
@@ -333,13 +438,20 @@ export async function downloadDriveArchive(
   accessToken: string,
   fileId: string
 ): Promise<DailyAuditSnapshot[]> {
-  const resp = await driveFetch(
-    `${DRIVE_API_BASE}/files/${encodeURIComponent(
-      fileId
-    )}?alt=media&supportsAllDrives=true`,
-    accessToken
-  );
-  const parsed = (await resp.json()) as unknown;
+  let parsed: unknown;
+  if (isWorkspaceBridgeToken(accessToken)) {
+    const buf = await downloadDriveFileBuffer(accessToken, fileId);
+    const text = new TextDecoder('utf-8').decode(buf);
+    parsed = JSON.parse(text) as unknown;
+  } else {
+    const resp = await driveFetch(
+      `${DRIVE_API_BASE}/files/${encodeURIComponent(
+        fileId
+      )}?alt=media&supportsAllDrives=true`,
+      accessToken
+    );
+    parsed = (await resp.json()) as unknown;
+  }
   if (Array.isArray(parsed)) {
     return parsed as DailyAuditSnapshot[];
   }
@@ -358,6 +470,14 @@ export async function deleteDriveFile(
   accessToken: string,
   fileId: string
 ): Promise<void> {
+  if (isWorkspaceBridgeToken(accessToken)) {
+    await callWorkspaceBridge({
+      action: 'deleteFile',
+      fileId,
+    });
+    return;
+  }
+
   await driveFetch(
     `${DRIVE_API_BASE}/files/${encodeURIComponent(
       fileId

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Lock, Menu, Table2, Unlock, Upload } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CloudUpload, Lock, Menu, Table2, Unlock, Upload, X } from 'lucide-react';
 import type {
   AttendanceRules,
   ExcelEmployee,
@@ -33,6 +33,7 @@ import {
   clearMasterRosterFromStorage,
   deleteDailySnapshot,
   isArchiveClearedByAdmin,
+  isRecordPendingAction,
   loadDailyArchive,
   loadMasterRosterFromStorage,
   markArchiveClearedByAdmin,
@@ -68,6 +69,11 @@ import {
   loadAttendanceFromGoogleSheet,
   syncAttendanceToGoogleSheet,
 } from './utils/googleSheetsStorage';
+import {
+  WORKSPACE_BRIDGE_TOKEN,
+  checkWorkspaceBridgeStatus,
+  isWorkspaceBridgeToken,
+} from './utils/workspaceBridge';
 import { Sidebar, type AppView } from './components/Sidebar';
 import { SummaryStrip, type StatusFilter } from './components/SummaryStrip';
 import { DailyBriefingCard } from './components/DailyBriefingCard';
@@ -86,6 +92,10 @@ import {
   ExecutivePrintReportModal,
   type ExecutivePrintReportPayload,
 } from './components/ExecutivePrintReportModal';
+import {
+  IndividualAttendanceProfileModal,
+  type IndividualProfileTarget,
+} from './components/IndividualAttendanceProfileModal';
 import {
   hashAdminPin,
   loadAdminPinConfig,
@@ -166,6 +176,73 @@ function mergeDailySnapshots(
   return merged;
 }
 
+function normalizeIdForLookup(id: string | undefined | null): string {
+  const s = (id ?? '').trim();
+  if (!s) return '';
+  return /^\d+$/.test(s) ? s.replace(/^0+/, '') || '0' : s.toLowerCase();
+}
+
+function doesSnapshotRecordMatchEmployee(
+  rec: DailyAuditSnapshot['records'][number],
+  emp: ExcelEmployee
+): boolean {
+  const empNormName = emp.normalizedName || normalizeThaiName(emp.fullName);
+  if (empNormName && normalizeThaiName(rec.fullName) === empNormName) {
+    return true;
+  }
+  const empNormId = normalizeIdForLookup(emp.positionId);
+  if (empNormId) {
+    if (normalizeIdForLookup(rec.positionId) === empNormId) return true;
+    if (normalizeIdForLookup(rec.resolvedId) === empNormId) return true;
+  }
+  return false;
+}
+
+function extractRemarksForRoster(
+  snapshot: DailyAuditSnapshot | undefined,
+  roster: ExcelEmployee[]
+): Record<string, string> {
+  if (!snapshot) return {};
+  const map: Record<string, string> = {};
+
+  const byExactId = new Map<string, ExcelEmployee>();
+  const byNormId = new Map<string, ExcelEmployee>();
+  const byNormName = new Map<string, ExcelEmployee>();
+  for (const emp of roster) {
+    const pid = emp.positionId.trim();
+    if (pid) {
+      byExactId.set(pid, emp);
+      byNormId.set(normalizeIdForLookup(pid), emp);
+    }
+    const nName = emp.normalizedName || normalizeThaiName(emp.fullName);
+    if (nName) byNormName.set(nName, emp);
+  }
+
+  for (const rec of snapshot.records) {
+    const trimmed = rec.remark?.trim();
+    if (!trimmed) continue;
+
+    map[rec.key] = trimmed;
+
+    const pid = rec.positionId?.trim() || '';
+    const rid = rec.resolvedId?.trim() || '';
+    const matchedEmp =
+      (pid
+        ? byExactId.get(pid) ?? byNormId.get(normalizeIdForLookup(pid))
+        : undefined) ??
+      (rid
+        ? byExactId.get(rid) ?? byNormId.get(normalizeIdForLookup(rid))
+        : undefined) ??
+      byNormName.get(normalizeThaiName(rec.fullName));
+
+    if (matchedEmp) {
+      map[`row-${matchedEmp.rowIndex}`] = trimmed;
+    }
+  }
+
+  return map;
+}
+
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   const chunkSize = 0x8000;
@@ -182,6 +259,9 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [copiedBriefing, setCopiedBriefing] = useState(false);
   const [copiedDualBriefing, setCopiedDualBriefing] = useState(false);
+  const [pendingSheetChanges, setPendingSheetChanges] = useState<
+    Array<{ id: string; dateKey: string; label: string }>
+  >([]);
 
   const [excelEmployees, setExcelEmployees] = useState<ExcelEmployee[]>([]);
   const [excelBuffer, setExcelBuffer] = useState<ArrayBuffer | null>(null);
@@ -230,12 +310,15 @@ export default function App() {
     useState<MatchedAttendanceRecord | null>(null);
   const [printReportPayload, setPrintReportPayload] =
     useState<ExecutivePrintReportPayload | null>(null);
+  const [profileTarget, setProfileTarget] =
+    useState<IndividualProfileTarget | null>(null);
 
   const isAdminLocked = adminPinConfig.enabled && !isAdminUnlocked;
 
   // Google Drive Auth & Sync State (OAuth access token kept strictly in memory)
   const [driveUser, setDriveUser] = useState<User | null>(null);
   const [driveAccessToken, setDriveAccessToken] = useState<string | null>(null);
+  const [workspaceBridgeEnabled, setWorkspaceBridgeEnabled] = useState(false);
   const [isSigningInDrive, setIsSigningInDrive] = useState(false);
   const [isDriveBusy, setIsDriveBusy] = useState(false);
   const [targetDriveFolderId, setTargetDriveFolderId] = useState<string>(() => {
@@ -415,10 +498,8 @@ export default function App() {
 
         if (savedArchive.length > 0) {
           const latest = savedArchive[savedArchive.length - 1];
-          const restoredRemarks: Record<string, string> = {};
           const syntheticEmployees: PdfEmployee[] = [];
           for (const rec of latest.records) {
-            if (rec.remark) restoredRemarks[rec.key] = rec.remark;
             if (rec.status !== 'not_in_pdf' && rec.resolvedId) {
               syntheticEmployees.push({
                 employeeId: rec.resolvedId,
@@ -448,7 +529,7 @@ export default function App() {
           setPdfBuffer(null);
           setPdfFileName(latest.pdfFileName);
           setSelectedDate(latest.rawDate);
-          setRemarks(restoredRemarks);
+          setRemarks({});
         } else {
           setPdfResult(null);
           setPdfBuffer(null);
@@ -500,12 +581,7 @@ export default function App() {
       setDailySnapshots((prev) => {
         const { dateKey } = normalizeDateKey(firstDate);
         const existing = prev.find((d) => d.dateKey === dateKey);
-        const preservedRemarks: Record<string, string> = {};
-        if (existing) {
-          for (const rec of existing.records) {
-            if (rec.remark) preservedRemarks[rec.key] = rec.remark;
-          }
-        }
+        const preservedRemarks = extractRemarksForRoster(existing, parsedExcel);
         const matched = matchAttendanceData(
           parsedExcel,
           parsedPdf,
@@ -544,7 +620,9 @@ export default function App() {
       },
       (user) => {
         setDriveUser(user);
-        setDriveAccessToken(null);
+        setDriveAccessToken((prev) =>
+          isWorkspaceBridgeToken(prev) ? prev : null
+        );
       }
     );
   }, []);
@@ -583,10 +661,8 @@ export default function App() {
 
       if (!stillExists || forceReloadLatest) {
         const latest = nextSnapshots[nextSnapshots.length - 1];
-        const restoredRemarks: Record<string, string> = {};
         const syntheticEmployees: PdfEmployee[] = [];
         for (const rec of latest.records) {
-          if (rec.remark) restoredRemarks[rec.key] = rec.remark;
           if (rec.status !== 'not_in_pdf' && rec.resolvedId) {
             syntheticEmployees.push({
               employeeId: rec.resolvedId,
@@ -616,7 +692,7 @@ export default function App() {
         setPdfBuffer(null);
         setPdfFileName(latest.pdfFileName);
         setSelectedDate(latest.rawDate);
-        setRemarks(restoredRemarks);
+        setRemarks({});
         setStatusFilter('all');
       }
     },
@@ -631,6 +707,7 @@ export default function App() {
     setExcelBuffer(null);
     setExcelFileName('');
     setPendingDrivePdfUploads([]);
+    setPendingSheetChanges([]);
     syncActiveWorkspaceAfterSnapshotsChange(cleared, true);
   }, [syncActiveWorkspaceAfterSnapshotsChange]);
 
@@ -638,10 +715,11 @@ export default function App() {
     (params: {
       driveItems: PendingDriveUploadItem[];
       sheetSync?: PendingSheetSyncSpec;
+      extraDetails?: string[];
       title: string;
       description: string;
     }) => {
-      const { driveItems, sheetSync, title, description } = params;
+      const { driveItems, sheetSync, extraDetails, title, description } = params;
       if (driveItems.length === 0 && !sheetSync) {
         showToast('ยังไม่มีข้อมูลที่พร้อมบันทึกลง Google Drive / Google Sheets');
         return;
@@ -672,6 +750,9 @@ export default function App() {
             ? `อัปเดตข้อมูลลง Google Sheets: ${activeDriveSheet.name} (${sheetSync.summaryLabel} · ${dualTag})`
             : `สร้าง/อัปเดต Google Sheets: ${DEFAULT_SHEET_TITLE} (${sheetSync.summaryLabel} · ${dualTag})`
         );
+      }
+      if (extraDetails && extraDetails.length > 0) {
+        details.push(...extraDetails);
       }
 
       const activeFolderLabel = driveFolderName || DRIVE_APP_FOLDER_NAME;
@@ -763,6 +844,9 @@ export default function App() {
               setPendingDrivePdfUploads((prev) =>
                 prev.filter((p) => !uploadedPdfNames.has(p.fileName))
               );
+            }
+            if (sheetTitleSaved) {
+              setPendingSheetChanges([]);
             }
             setHasUnsavedLocalUpload(false);
             setConfirmModal(null);
@@ -926,12 +1010,10 @@ export default function App() {
               for (const d of parsedPdf.availableDates) {
                 const { dateKey } = normalizeDateKey(d);
                 const existing = next.find((s) => s.dateKey === dateKey);
-                const preservedRemarks: Record<string, string> = {};
-                if (existing) {
-                  for (const rec of existing.records) {
-                    if (rec.remark) preservedRemarks[rec.key] = rec.remark;
-                  }
-                }
+                const preservedRemarks = extractRemarksForRoster(
+                  existing,
+                  activeRoster
+                );
                 const matched = matchAttendanceData(
                   activeRoster,
                   parsedPdf,
@@ -1029,6 +1111,52 @@ export default function App() {
     targetDriveFolderId,
   ]);
 
+  // Auto-connect direct no-login Google Drive / Sheets bridge if configured on server
+  const bridgeBootstrappedRef = useRef(false);
+  useEffect(() => {
+    if (bridgeBootstrappedRef.current) return;
+    bridgeBootstrappedRef.current = true;
+
+    let cancelled = false;
+    void (async () => {
+      const status = await checkWorkspaceBridgeStatus();
+      if (cancelled || !status.enabled) return;
+
+      setWorkspaceBridgeEnabled(true);
+      setDriveAccessToken((prev) => prev || WORKSPACE_BRIDGE_TOKEN);
+      setIsDriveBusy(true);
+      try {
+        const { folder, files } = await listDriveAppFiles(
+          WORKSPACE_BRIDGE_TOKEN,
+          targetDriveFolderId
+        );
+        if (cancelled) return;
+        setDriveFolderName(folder.name);
+        setDriveFiles(files);
+        if (files.length > 0) {
+          await loadLatestFromDrive(WORKSPACE_BRIDGE_TOKEN, files, {
+            silentIfEmpty: true,
+          });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          handleDriveError(
+            err,
+            'ไม่สามารถเชื่อมต่อ Google Drive / Sheets ผ่านโหมดไม่ต้อง Login ได้'
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsDriveBusy(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [handleDriveError, loadLatestFromDrive, targetDriveFolderId]);
+
   const handleRefreshDriveFiles = useCallback(
     async (folderOverride?: string) => {
       if (!driveAccessToken) return;
@@ -1104,12 +1232,17 @@ export default function App() {
       await logout();
     } finally {
       setDriveUser(null);
-      setDriveAccessToken(null);
-      setDriveFolderName(null);
-      setDriveFiles([]);
-      showToast('ออกจากระบบ Google Drive เรียบร้อยแล้ว');
+      if (workspaceBridgeEnabled) {
+        setDriveAccessToken(WORKSPACE_BRIDGE_TOKEN);
+        showToast('ออกจากบัญชี Google แล้ว (ยังคงเชื่อมต่อผ่านโหมดเชื่อมตรงไม่ต้อง Login)');
+      } else {
+        setDriveAccessToken(null);
+        setDriveFolderName(null);
+        setDriveFiles([]);
+        showToast('ออกจากระบบ Google Drive เรียบร้อยแล้ว');
+      }
     }
-  }, [showToast]);
+  }, [showToast, workspaceBridgeEnabled]);
 
   const handleSaveWorkspaceToDrive = useCallback(() => {
     const driveItems: PendingDriveUploadItem[] = [];
@@ -1210,6 +1343,7 @@ export default function App() {
             setDailySnapshots((prev) =>
               mergeDailySnapshots(prev, sheetData.snapshots)
             );
+            setRemarks({});
             loadedParts.push(`ข้อมูลรายวัน ${sheetData.snapshots.length} วัน`);
           }
           showToast(
@@ -1225,6 +1359,7 @@ export default function App() {
           setDailySnapshots((prev) =>
             mergeDailySnapshots(prev, remoteSnapshots)
           );
+          setRemarks({});
           showToast(
             `โหลดคลังประวัติจาก Drive สำเร็จ (${remoteSnapshots.length} วันทำการ)`
           );
@@ -1255,13 +1390,19 @@ export default function App() {
             setDailySnapshots((prev) => {
               let next = prev;
               for (const d of parsed.availableDates) {
+                const { dateKey } = normalizeDateKey(d);
+                const existing = next.find((s) => s.dateKey === dateKey);
+                const preservedRemarks = extractRemarksForRoster(
+                  existing,
+                  excelEmployees
+                );
                 const matched = matchAttendanceData(
                   excelEmployees,
                   parsed,
                   d,
                   rules,
                   confirmedIds,
-                  {}
+                  preservedRemarks
                 );
                 const snap = buildDailySnapshot(
                   d,
@@ -1544,13 +1685,19 @@ export default function App() {
         if (excelEmployees.length > 0 && parsed.availableDates.length > 0) {
           markArchiveClearedByAdmin(false);
           for (const d of parsed.availableDates) {
+            const { dateKey } = normalizeDateKey(d);
+            const existing = updatedArchive.find((s) => s.dateKey === dateKey);
+            const preservedRemarks = extractRemarksForRoster(
+              existing,
+              excelEmployees
+            );
             const matched = matchAttendanceData(
               excelEmployees,
               parsed,
               d,
               rules,
               confirmedIds,
-              {}
+              preservedRemarks
             );
             const snap = buildDailySnapshot(
               d,
@@ -1650,13 +1797,19 @@ export default function App() {
 
           for (const d of datesToProcess) {
             if (!d) continue;
+            const { dateKey } = normalizeDateKey(d);
+            const existing = updatedArchive.find((s) => s.dateKey === dateKey);
+            const preservedRemarks = extractRemarksForRoster(
+              existing,
+              excelEmployees
+            );
             const matched = matchAttendanceData(
               excelEmployees,
               parsed,
               d,
               rules,
               confirmedIds,
-              {}
+              preservedRemarks
             );
             const snap = buildDailySnapshot(
               d,
@@ -1848,6 +2001,24 @@ export default function App() {
     [rules]
   );
 
+  const activeDateInfo = useMemo(
+    () => (selectedDate ? normalizeDateKey(selectedDate) : null),
+    [selectedDate]
+  );
+
+  // Automatically hydrate saved remarks from dailySnapshots / Google Sheets onto the active daily view,
+  // with any in-session edits in `remarks` taking precedence
+  const effectiveRemarks = useMemo(() => {
+    const savedSnap = activeDateInfo
+      ? dailySnapshots.find((s) => s.dateKey === activeDateInfo.dateKey)
+      : undefined;
+    const fromSnapshot = extractRemarksForRoster(savedSnap, excelEmployees);
+    return {
+      ...fromSnapshot,
+      ...remarks,
+    };
+  }, [activeDateInfo, dailySnapshots, excelEmployees, remarks]);
+
   const primaryMatchResult = useMemo(() => {
     if (!pdfResult || excelEmployees.length === 0) return null;
     return matchAttendanceData(
@@ -1856,9 +2027,16 @@ export default function App() {
       selectedDate,
       primaryRules,
       confirmedIds,
-      remarks
+      effectiveRemarks
     );
-  }, [excelEmployees, pdfResult, selectedDate, primaryRules, confirmedIds, remarks]);
+  }, [
+    excelEmployees,
+    pdfResult,
+    selectedDate,
+    primaryRules,
+    confirmedIds,
+    effectiveRemarks,
+  ]);
 
   const secondaryMatchResult = useMemo(() => {
     if (!pdfResult || excelEmployees.length === 0) return null;
@@ -1868,19 +2046,21 @@ export default function App() {
       selectedDate,
       secondaryRules,
       confirmedIds,
-      remarks
+      effectiveRemarks
     );
-  }, [excelEmployees, pdfResult, selectedDate, secondaryRules, confirmedIds, remarks]);
+  }, [
+    excelEmployees,
+    pdfResult,
+    selectedDate,
+    secondaryRules,
+    confirmedIds,
+    effectiveRemarks,
+  ]);
 
   const matchResult =
     rules.activeMorningSlot === 'secondary'
       ? secondaryMatchResult
       : primaryMatchResult;
-
-  const activeDateInfo = useMemo(
-    () => (selectedDate ? normalizeDateKey(selectedDate) : null),
-    [selectedDate]
-  );
 
   const handleSaveCurrentDay = useCallback(() => {
     if (!matchResult || !pdfResult || !selectedDate) return;
@@ -1938,10 +2118,8 @@ export default function App() {
   const handleOpenDaySnapshot = useCallback(
     (snapshot: DailyAuditSnapshot) => {
       // Restore saved remarks for that date and load its records into the audit view
-      const restoredRemarks: Record<string, string> = {};
       const syntheticEmployees: PdfEmployee[] = [];
       for (const rec of snapshot.records) {
-        if (rec.remark) restoredRemarks[rec.key] = rec.remark;
         if (rec.status !== 'not_in_pdf' && rec.resolvedId) {
           syntheticEmployees.push({
             employeeId: rec.resolvedId,
@@ -1975,7 +2153,7 @@ export default function App() {
       }
 
       setSelectedDate(snapshot.rawDate);
-      setRemarks(restoredRemarks);
+      setRemarks({});
       setStatusFilter('all');
       setActiveView('audit');
     },
@@ -2250,18 +2428,18 @@ export default function App() {
       holidays,
       lateAlertConfig,
       confirmedIds,
-      remarks,
+      remarks: effectiveRemarks,
     });
     const fileName = downloadSystemBackupJson(payload);
     showToast(`ดาวน์โหลดไฟล์สำรองข้อมูลทั้งระบบ (${fileName}) เรียบร้อยแล้ว`);
   }, [
     confirmedIds,
     dailySnapshots,
+    effectiveRemarks,
     excelEmployees,
     excelFileName,
     holidays,
     lateAlertConfig,
-    remarks,
     retiredEmployees,
     rules,
     showToast,
@@ -2348,41 +2526,77 @@ export default function App() {
   const handleUpdateRemark = useCallback(
     (recordKey: string, remark: string) => {
       setRemarks((prev) => ({ ...prev, [recordKey]: remark }));
-      // Keep saved snapshot in sync for the currently active date
+      // Keep saved snapshot in sync for the currently active date (matching both key and roster identity)
       if (activeDateInfo?.dateKey) {
+        const targetEmp = excelEmployees.find(
+          (emp) => `row-${emp.rowIndex}` === recordKey
+        );
         setDailySnapshots((prev) => {
           let changed = false;
           const next = prev.map((snap) => {
             if (snap.dateKey !== activeDateInfo.dateKey) return snap;
-            const hasRec = snap.records.some((r) => r.key === recordKey);
-            if (!hasRec) return snap;
+            let matchedAny = false;
+            const updatedRecords = snap.records.map((r) => {
+              const isMatch =
+                r.key === recordKey ||
+                (targetEmp ? doesSnapshotRecordMatchEmployee(r, targetEmp) : false);
+              if (!isMatch) return r;
+              matchedAny = true;
+              return { ...r, remark };
+            });
+            if (!matchedAny) return snap;
             changed = true;
+            const unresolvedCount = updatedRecords.filter((r) =>
+              isRecordPendingAction(r)
+            ).length;
             return {
               ...snap,
-              records: snap.records.map((r) =>
-                r.key === recordKey ? { ...r, remark } : r
-              ),
+              unresolvedCount,
+              records: updatedRecords,
             };
           });
           if (changed) saveDailyArchive(next);
           return changed ? next : prev;
         });
+
+        const changeId = `${activeDateInfo.dateKey}::${recordKey}`;
+        const empLabel = targetEmp?.fullName || recordKey;
+        const remarkLabel = remark.trim() || 'ล้างเหตุผล';
+        setPendingSheetChanges((prev) => [
+          ...prev.filter((c) => c.id !== changeId),
+          {
+            id: changeId,
+            dateKey: activeDateInfo.dateKey,
+            label: `${empLabel} (${activeDateInfo.thaiDateLabel}) → ${remarkLabel}`,
+          },
+        ]);
       }
     },
-    [activeDateInfo]
+    [activeDateInfo, excelEmployees]
   );
 
   const handleApplyBatchLeave = useCallback(
     (employeeKey: string, dateKeys: string[], remark: string) => {
       const targetSet = new Set(dateKeys);
+      const targetEmp = excelEmployees.find(
+        (emp) => `row-${emp.rowIndex}` === employeeKey
+      );
       setDailySnapshots((prev) => {
         const next = prev.map((snap) => {
           if (!targetSet.has(snap.dateKey)) return snap;
+          const updatedRecords = snap.records.map((r) => {
+            const isMatch =
+              r.key === employeeKey ||
+              (targetEmp ? doesSnapshotRecordMatchEmployee(r, targetEmp) : false);
+            return isMatch ? { ...r, remark } : r;
+          });
+          const unresolvedCount = updatedRecords.filter((r) =>
+            isRecordPendingAction(r)
+          ).length;
           return {
             ...snap,
-            records: snap.records.map((r) =>
-              r.key === employeeKey ? { ...r, remark } : r
-            ),
+            unresolvedCount,
+            records: updatedRecords,
           };
         });
         saveDailyArchive(next);
@@ -2391,12 +2605,81 @@ export default function App() {
       if (activeDateInfo?.dateKey && targetSet.has(activeDateInfo.dateKey)) {
         setRemarks((prev) => ({ ...prev, [employeeKey]: remark }));
       }
+      const empLabel = targetEmp?.fullName || employeeKey;
+      setPendingSheetChanges((prev) => {
+        const nextList = [...prev];
+        for (const dk of dateKeys) {
+          const cid = `${dk}::${employeeKey}`;
+          const idx = nextList.findIndex((c) => c.id === cid);
+          const item = {
+            id: cid,
+            dateKey: dk,
+            label: `${empLabel} (${dk}) → ${remark}`,
+          };
+          if (idx >= 0) nextList[idx] = item;
+          else nextList.push(item);
+        }
+        return nextList;
+      });
       showToast(
         `บันทึกเหตุผล "${remark}" ให้ครบทั้ง ${dateKeys.length} วันเรียบร้อยแล้ว`
       );
     },
-    [activeDateInfo, showToast]
+    [activeDateInfo, excelEmployees, showToast]
   );
+
+  const handleSyncPendingChangesToSheet = useCallback(() => {
+    if (pendingSheetChanges.length === 0) return;
+
+    // Ensure the currently active day snapshot is up-to-date in snapshots before syncing
+    let snapshotsToSync = dailySnapshots;
+    if (matchResult && pdfResult && selectedDate && activeDateInfo) {
+      const snap = buildDailySnapshot(
+        selectedDate,
+        pdfFileName,
+        pdfResult.employees.length,
+        matchResult.records
+      );
+      snapshotsToSync = upsertDailySnapshot(dailySnapshots, snap);
+      setDailySnapshots(snapshotsToSync);
+    }
+
+    const affectedDateKeys = Array.from(
+      new Set(pendingSheetChanges.map((c) => c.dateKey))
+    );
+    const previewItems = pendingSheetChanges
+      .slice(0, 5)
+      .map((c) => `แก้ไขเหตุผล: ${c.label}`);
+    if (pendingSheetChanges.length > 5) {
+      previewItems.push(
+        `และรายการที่แก้ไขเพิ่มเติมอีก ${pendingSheetChanges.length - 5} รายการ`
+      );
+    }
+
+    openSaveConfirmation({
+      driveItems: [],
+      sheetSync: {
+        roster: excelEmployees,
+        snapshots: snapshotsToSync,
+        includeDailyTabsForDateKeys: affectedDateKeys,
+        summaryLabel: `อัปเดตเหตุผล/การลา ${pendingSheetChanges.length} รายการ (${affectedDateKeys.length} วันทำการ)`,
+      },
+      extraDetails: previewItems,
+      title: `ยืนยันอัปเดตการแก้ไข ${pendingSheetChanges.length} รายการลง Google Sheets`,
+      description:
+        'ระบบจะบันทึกเหตุผล/การลาที่คุณเพิ่งเลือกลงในไฟล์ Google Sheets ทันที เพื่อให้ทุกเครื่องเห็นข้อมูลล่าสุดตรงกัน',
+    });
+  }, [
+    activeDateInfo,
+    dailySnapshots,
+    excelEmployees,
+    matchResult,
+    openSaveConfirmation,
+    pdfFileName,
+    pdfResult,
+    pendingSheetChanges,
+    selectedDate,
+  ]);
 
   // Always re-evaluate saved daily snapshots against BOTH admin morning start times and current master roster
   const primaryDailySnapshots = useMemo(
@@ -2475,15 +2758,7 @@ export default function App() {
     }) => {
       if (tab.inCurrentPdf) {
         setSelectedDate(tab.rawDate);
-        if (tab.snapshot) {
-          const restored: Record<string, string> = {};
-          for (const rec of tab.snapshot.records) {
-            if (rec.remark) restored[rec.key] = rec.remark;
-          }
-          setRemarks(restored);
-        } else {
-          setRemarks({});
-        }
+        setRemarks({});
         setStatusFilter('all');
       } else if (tab.snapshot) {
         handleOpenDaySnapshot(tab.snapshot);
@@ -2575,8 +2850,18 @@ export default function App() {
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         driveConnected={Boolean(driveAccessToken)}
-        driveUserName={driveUser?.displayName ?? null}
-        driveUserEmail={driveUser?.email ?? null}
+        driveUserName={
+          driveUser?.displayName ??
+          (isWorkspaceBridgeToken(driveAccessToken)
+            ? 'เชื่อมตรง Drive / Sheets'
+            : null)
+        }
+        driveUserEmail={
+          driveUser?.email ??
+          (isWorkspaceBridgeToken(driveAccessToken)
+            ? 'โหมดไม่ต้อง Login (ทุกเครื่องใช้ร่วมกัน)'
+            : null)
+        }
         driveFileCount={driveFiles.length}
         activeSheetUrl={activeSheetUrl}
         isSigningInDrive={isSigningInDrive}
@@ -2770,6 +3055,7 @@ export default function App() {
                 <GoogleDriveSyncCard
                   user={driveUser}
                   isConnected={Boolean(driveAccessToken)}
+                  isBridgeMode={isWorkspaceBridgeToken(driveAccessToken)}
                   isSigningIn={isSigningInDrive}
                   isDriveBusy={isDriveBusy}
                   driveFolderId={targetDriveFolderId}
@@ -2906,6 +3192,7 @@ export default function App() {
                       lateAlertConfig,
                     })
                   }
+                  onOpenEmployeeProfile={(emp) => setProfileTarget(emp)}
                   onOpenSetup={() => handleSelectView('setup')}
                   canSaveCurrentDay={Boolean(matchResult && selectedDate)}
                   currentDayLabel={activeDateInfo?.thaiDateLabel ?? selectedDate}
@@ -3001,6 +3288,7 @@ export default function App() {
                     onConfirmId={handleConfirmId}
                     onUpdateRemark={handleUpdateRemark}
                     onOpenBatchLeave={(rec) => setBatchLeaveTarget(rec)}
+                    onOpenEmployeeProfile={(emp) => setProfileTarget(emp)}
                   />
                 </>
               )}
@@ -3103,6 +3391,53 @@ export default function App() {
         payload={printReportPayload}
         onClose={() => setPrintReportPayload(null)}
       />
+
+      {/* Individual Attendance History Profile & A4 PDF Export Modal */}
+      <IndividualAttendanceProfileModal
+        target={profileTarget}
+        primarySnapshots={primaryDailySnapshots}
+        secondarySnapshots={secondaryDailySnapshots}
+        rules={rules}
+        lateAlertConfig={lateAlertConfig}
+        onClose={() => setProfileTarget(null)}
+      />
+
+      {/* Floating Quick-Sync Bar whenever remarks/leaves are edited */}
+      {pendingSheetChanges.length > 0 && !confirmModal && !printReportPayload && (
+        <div
+          role="region"
+          aria-label="อัปเดตการแก้ไขลง Google Sheets"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 max-w-[94vw] clay-card border-2 border-[#7DB7F8] px-4 py-2.5 flex flex-wrap items-center gap-3 shadow-2xl no-print"
+        >
+          <div className="text-xs font-medium text-[#123866]">
+            มีการแก้ไขเหตุผล/การลา{' '}
+            <strong className="font-mono text-[#1D6FEB] tabular-nums">
+              {pendingSheetChanges.length}
+            </strong>{' '}
+            รายการที่ยังไม่อัปเดตขึ้น Google Sheets
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleSyncPendingChangesToSheet}
+              disabled={isDriveBusy}
+              className="clay-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold disabled:opacity-60 cursor-pointer"
+            >
+              <CloudUpload className="w-3.5 h-3.5" />
+              <span>อัปเดตลง Google Sheets ทันที</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingSheetChanges([])}
+              title="ซ่อนแถบนี้ชั่วคราว"
+              aria-label="ซ่อนแถบนี้ชั่วคราว"
+              className="p-1.5 rounded-xl text-[#4C7098] hover:bg-sky-100 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Transient Feedback Toast */}
       {toastMessage && (
