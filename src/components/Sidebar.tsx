@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   FileText,
   GitBranch,
+  History,
   LayoutDashboard,
   Loader2,
   LogOut,
@@ -21,6 +22,7 @@ export type AppView =
   | 'dashboard'
   | 'audit'
   | 'planned_leaves'
+  | 'audit_log'
   | 'pdf_names'
   | 'anomalies'
   | 'setup'
@@ -32,6 +34,7 @@ interface SidebarProps {
   anomalyCount: number;
   savedDaysCount: number;
   plannedLeavesCount: number;
+  auditLogsCount: number;
   excelFileName: string;
   pdfFileName: string;
   reportDateRange: string;
@@ -59,6 +62,7 @@ export function Sidebar({
   anomalyCount,
   savedDaysCount,
   plannedLeavesCount,
+  auditLogsCount,
   excelFileName,
   pdfFileName,
   reportDateRange,
@@ -106,6 +110,12 @@ export function Sidebar({
       icon: AlertTriangle,
       count: anomalyCount,
       warn: true,
+    },
+    {
+      id: 'audit_log',
+      label: 'ประวัติการแก้ไข',
+      icon: History,
+      count: auditLogsCount,
     },
   ];
 

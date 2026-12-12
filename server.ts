@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -192,7 +193,10 @@ function getValidatedAppsScriptConfig(): {
     const isAllowedHost =
       parsed.hostname === 'script.google.com' ||
       parsed.hostname === 'script.googleusercontent.com';
-    if (!isAllowedHost || !parsed.pathname.startsWith('/macros/s/')) {
+    const isAllowedPath =
+      parsed.pathname.startsWith('/macros/s/') ||
+      /^\/a\/macros\/[^/]+\/s\//.test(parsed.pathname);
+    if (!isAllowedHost || !isAllowedPath) {
       return null;
     }
     return { url: parsed.toString(), secret };
@@ -206,21 +210,32 @@ function isValidOptionalDriveId(value: unknown): boolean {
   return typeof value === 'string' && DRIVE_ID_REGEX.test(value.trim());
 }
 
-app.get('/api/workspace-bridge/status', (_req, res) => {
+const handleBridgeStatus: express.RequestHandler = (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   const cfg = getValidatedAppsScriptConfig();
   res.json({
     enabled: Boolean(cfg),
     hasUrl: Boolean((process.env.GOOGLE_APPS_SCRIPT_URL ?? '').trim()),
     hasSecret: Boolean((process.env.GOOGLE_APPS_SCRIPT_SECRET ?? '').trim()),
   });
-});
+};
 
-app.post('/api/workspace-bridge', async (req, res) => {
+app.get(
+  [
+    '/api/workspace-bridge/status',
+    '/Human/api/workspace-bridge/status',
+    '/-HumanNa/api/workspace-bridge/status',
+  ],
+  handleBridgeStatus
+);
+
+const handleBridgeRequest: express.RequestHandler = async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   const cfg = getValidatedAppsScriptConfig();
   if (!cfg) {
     res.status(503).json({
       error:
-        'ยังไม่ได้ตั้งค่าการเชื่อมตรง Google Drive / Sheets (GOOGLE_APPS_SCRIPT_URL และ GOOGLE_APPS_SCRIPT_SECRET) ใน Settings > Secrets',
+        'ยังไม่ได้ตั้งค่าการเชื่อมตรง Google Drive / Sheets (GOOGLE_APPS_SCRIPT_URL และ GOOGLE_APPS_SCRIPT_SECRET) ใน Settings > Secrets หรือ Cloud Run Environment Variables',
     });
     return;
   }
@@ -364,7 +379,16 @@ app.post('/api/workspace-bridge', async (req, res) => {
         : 'เกิดข้อผิดพลาดขณะเชื่อมต่อ Google Drive / Sheets';
     res.status(502).json({ error: message });
   }
-});
+};
+
+app.post(
+  [
+    '/api/workspace-bridge',
+    '/Human/api/workspace-bridge',
+    '/-HumanNa/api/workspace-bridge',
+  ],
+  handleBridgeRequest
+);
 
 const NOOP_VITE_CLIENT_JS = `
 const sheetsMap = new Map();
@@ -414,7 +438,13 @@ export class ErrorOverlay extends BaseElement {
 `;
 
 async function startServer() {
-  if (process.env.NODE_ENV !== 'production') {
+  const distPath = path.resolve(__dirname, 'dist');
+  const hasBuiltDist = fs.existsSync(path.join(distPath, 'index.html'));
+  const isProduction =
+    process.env.NODE_ENV === 'production' ||
+    (Boolean(process.env.K_SERVICE) && hasBuiltDist);
+
+  if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -431,7 +461,6 @@ async function startServer() {
 
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
     app.use('/Human', express.static(distPath));
     app.use('/-HumanNa', express.static(distPath));
@@ -439,6 +468,7 @@ async function startServer() {
       res.status(404).end();
     });
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

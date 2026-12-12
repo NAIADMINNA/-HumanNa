@@ -1,0 +1,292 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global primitive helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(dateKey) {
+      return dateKey is string && dateKey.size() == 10 && dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        (
+          request.auth.token.email == 'adjeabna@gmail.com' ||
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
+    }
+
+    // Validation Blueprint: WorkspaceRoster
+    function isValidWorkspaceRoster(data) {
+      return data.keys().hasAll(['fileName', 'employeeCount', 'employees', 'updatedAt']) &&
+        data.keys().hasOnly(['fileName', 'employeeCount', 'employees', 'updatedAt']) &&
+        data.fileName is string &&
+        data.fileName.size() <= 200 &&
+        data.employeeCount is number &&
+        data.employeeCount >= 0 &&
+        data.employeeCount <= 500 &&
+        data.employees is list &&
+        data.employees.size() <= 500 &&
+        (data.employees.size() == 0 || data.employees[0] is map) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    // Validation Blueprint: WorkspaceSettings
+    function isValidWorkspaceSettings(data) {
+      return data.keys().hasAll(['rules', 'holidays', 'lateAlertConfig', 'updatedAt']) &&
+        data.keys().hasOnly(['rules', 'holidays', 'lateAlertConfig', 'updatedAt']) &&
+        data.rules is map &&
+        data.holidays is list &&
+        data.holidays.size() <= 100 &&
+        (data.holidays.size() == 0 || data.holidays[0] is map) &&
+        data.lateAlertConfig is map &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    // Validation Blueprint: DailyAttendanceSnapshot
+    function isValidDailySnapshot(data, dateKey) {
+      return isValidDateKey(dateKey) &&
+        data.keys().hasAll([
+          'dateKey',
+          'rawDate',
+          'thaiDateLabel',
+          'pdfFileName',
+          'savedAt',
+          'pdfEmployeeCount',
+          'records',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'dateKey',
+          'rawDate',
+          'thaiDateLabel',
+          'pdfFileName',
+          'savedAt',
+          'pdfEmployeeCount',
+          'records',
+          'updatedAt'
+        ]) &&
+        data.dateKey is string &&
+        data.dateKey == dateKey &&
+        data.rawDate is string &&
+        data.rawDate.size() <= 32 &&
+        data.thaiDateLabel is string &&
+        data.thaiDateLabel.size() <= 64 &&
+        data.pdfFileName is string &&
+        data.pdfFileName.size() <= 200 &&
+        data.savedAt is string &&
+        data.savedAt.size() <= 40 &&
+        data.pdfEmployeeCount is number &&
+        data.pdfEmployeeCount >= 0 &&
+        data.pdfEmployeeCount <= 2000 &&
+        data.records is list &&
+        data.records.size() <= 500 &&
+        (data.records.size() == 0 || data.records[0] is map) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    // Validation Blueprint: PlannedLeave
+    function isValidPlannedLeave(data, leaveId) {
+      return isValidId(leaveId) &&
+        data.keys().hasAll([
+          'id',
+          'positionId',
+          'fullName',
+          'employmentType',
+          'positionTitle',
+          'reason',
+          'startDateKey',
+          'endDateKey',
+          'excludeWeekendsAndHolidays',
+          'note',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'positionId',
+          'fullName',
+          'employmentType',
+          'positionTitle',
+          'reason',
+          'startDateKey',
+          'endDateKey',
+          'excludeWeekendsAndHolidays',
+          'note',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.id is string &&
+        data.id == leaveId &&
+        data.positionId is string &&
+        data.positionId.size() <= 64 &&
+        data.fullName is string &&
+        data.fullName.size() >= 1 &&
+        data.fullName.size() <= 160 &&
+        data.employmentType is string &&
+        data.employmentType.size() <= 80 &&
+        data.positionTitle is string &&
+        data.positionTitle.size() <= 120 &&
+        data.reason is string &&
+        data.reason.size() >= 1 &&
+        data.reason.size() <= 120 &&
+        isValidDateKey(data.startDateKey) &&
+        isValidDateKey(data.endDateKey) &&
+        data.excludeWeekendsAndHolidays is bool &&
+        data.note is string &&
+        data.note.size() <= 300 &&
+        data.createdAt is string &&
+        data.createdAt.size() >= 1 &&
+        data.createdAt.size() <= 40 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    // Validation Blueprint: AuditLogEntry (append-only immutable log)
+    function isValidAuditLog(data, logId) {
+      return isValidId(logId) &&
+        data.keys().hasAll([
+          'id',
+          'category',
+          'action',
+          'targetName',
+          'dateLabel',
+          'beforeValue',
+          'afterValue',
+          'actorName',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'category',
+          'action',
+          'targetName',
+          'dateLabel',
+          'beforeValue',
+          'afterValue',
+          'actorName',
+          'createdAt'
+        ]) &&
+        data.id is string &&
+        data.id == logId &&
+        data.category is string &&
+        data.category in ['remark', 'planned_leave', 'roster', 'upload', 'snapshot', 'settings', 'sync'] &&
+        data.action is string &&
+        data.action.size() >= 1 &&
+        data.action.size() <= 120 &&
+        data.targetName is string &&
+        data.targetName.size() <= 160 &&
+        data.dateLabel is string &&
+        data.dateLabel.size() <= 64 &&
+        data.beforeValue is string &&
+        data.beforeValue.size() <= 240 &&
+        data.afterValue is string &&
+        data.afterValue.size() <= 240 &&
+        data.actorName is string &&
+        data.actorName.size() >= 1 &&
+        data.actorName.size() <= 100 &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time;
+    }
+
+    // Shared Workspace Singleton Documents (no PII; collaborative no-login HR kiosk mode requested by owner)
+    match /workspace/roster {
+      allow get: if true;
+      allow create: if isValidWorkspaceRoster(incoming());
+      allow update: if isValidWorkspaceRoster(incoming()) && (
+        isAdmin() ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['fileName', 'employeeCount', 'employees', 'updatedAt'])
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /workspace/settings {
+      allow get: if true;
+      allow create: if isValidWorkspaceSettings(incoming());
+      allow update: if isValidWorkspaceSettings(incoming()) && (
+        isAdmin() ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['rules', 'holidays', 'lateAlertConfig', 'updatedAt'])
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Shared Daily Attendance Snapshots (keyed by YYYY-MM-DD)
+    match /dailySnapshots/{dateKey} {
+      allow get: if isValidDateKey(dateKey);
+      allow list: if request.query.limit <= 200;
+      allow create: if isValidDailySnapshot(incoming(), dateKey);
+      allow update: if isValidDailySnapshot(incoming(), dateKey) &&
+        incoming().dateKey == existing().dateKey && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'rawDate',
+            'thaiDateLabel',
+            'pdfFileName',
+            'savedAt',
+            'pdfEmployeeCount',
+            'records',
+            'updatedAt'
+          ])
+        );
+      allow delete: if isValidDateKey(dateKey);
+    }
+
+    // Shared Planned Leave Registry
+    match /plannedLeaves/{leaveId} {
+      allow get: if isValidId(leaveId);
+      allow list: if request.query.limit <= 300;
+      allow create: if isValidPlannedLeave(incoming(), leaveId);
+      allow update: if isValidPlannedLeave(incoming(), leaveId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'positionId',
+            'fullName',
+            'employmentType',
+            'positionTitle',
+            'reason',
+            'startDateKey',
+            'endDateKey',
+            'excludeWeekendsAndHolidays',
+            'note',
+            'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(leaveId);
+    }
+
+    // Immutable Append-Only Audit Log (updates strictly forbidden; delete restricted to verified admin)
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId);
+      allow list: if request.query.limit <= 300;
+      allow create: if isValidAuditLog(incoming(), logId);
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+  }
+}

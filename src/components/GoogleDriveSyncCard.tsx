@@ -36,6 +36,7 @@ interface GoogleDriveSyncCardProps {
   user: User | null;
   isConnected: boolean;
   isBridgeMode?: boolean;
+  bridgeUnavailableReason?: 'missing_env' | 'invalid_url' | 'no_backend' | null;
   isSigningIn: boolean;
   isDriveBusy: boolean;
   driveFolderId: string;
@@ -148,6 +149,7 @@ export function GoogleDriveSyncCard({
   user,
   isConnected,
   isBridgeMode = false,
+  bridgeUnavailableReason = null,
   isSigningIn,
   isDriveBusy,
   driveFolderId,
@@ -639,6 +641,33 @@ export function GoogleDriveSyncCard({
 
           {showBridgeGuide && (
             <div className="pt-2 border-t border-sky-200/70 space-y-3 text-[#2B4E77] leading-relaxed">
+              {bridgeUnavailableReason === 'missing_env' && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-[11px] text-amber-900 leading-relaxed">
+                  <strong>หมายเหตุสำหรับเว็บที่ Deploy แล้ว (Cloud Run):</strong>{' '}
+                  เซิร์ฟเวอร์ปลายทางยังไม่ได้รับค่าตัวแปร{' '}
+                  <code className="font-mono font-semibold">GOOGLE_APPS_SCRIPT_URL</code> และ{' '}
+                  <code className="font-mono font-semibold">GOOGLE_APPS_SCRIPT_SECRET</code>{' '}
+                  กรุณาเพิ่มค่าทั้ง 2 ตัวนี้ใน{' '}
+                  <strong>Google Cloud Console → Cloud Run → Edit &amp; Deploy New Revision → Variables &amp; Secrets</strong>{' '}
+                  แล้วเปิดลิงก์ใหม่อีกครั้ง
+                </div>
+              )}
+              {bridgeUnavailableReason === 'no_backend' && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-[11px] text-amber-900 leading-relaxed">
+                  <strong>หมายเหตุสำหรับโฮสติ้งแบบ Static (เช่น GitHub Pages):</strong>{' '}
+                  ลิงก์นี้ไม่มีเซิร์ฟเวอร์รันหลังบ้านจึงเรียกโหมดไม่ต้อง Login ไม่ได้ กรุณาใช้งานผ่านลิงก์ที่ Deploy บน{' '}
+                  <strong>Cloud Run</strong> แทนครับ
+                </div>
+              )}
+              {bridgeUnavailableReason === 'invalid_url' && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-[11px] text-amber-900 leading-relaxed">
+                  <strong>ตรวจสอบ URL:</strong> ค่า{' '}
+                  <code className="font-mono font-semibold">GOOGLE_APPS_SCRIPT_URL</code>{' '}
+                  ต้องขึ้นต้นด้วย{' '}
+                  <code className="font-mono">https://script.google.com/macros/s/...</code>{' '}
+                  (URL ของ Web App ที่ Deploy แล้ว ไม่ใช่ลิงก์หน้าแก้ไขสคริปต์)
+                </div>
+              )}
               <ol className="list-decimal pl-5 space-y-1.5">
                 <li>
                   เปิดไฟล์ Google Sheets <strong>&ldquo;ฐานข้อมูลตรวจเวลาปฏิบัติงาน&rdquo;</strong> แล้วไปที่เมนู{' '}
@@ -657,7 +686,8 @@ export function GoogleDriveSyncCard({
                   <strong>ทุกคน (Anyone)</strong> แล้วคัดลอก <strong>Web app URL</strong>
                 </li>
                 <li>
-                  นำค่าทั้ง 2 ตัวไปใส่ในเมนู <strong>Settings → Secrets</strong> ของ AI Studio:
+                  นำค่าทั้ง 2 ตัวไปใส่ในเมนู <strong>Settings → Secrets</strong> ของ AI Studio (และเพิ่มใน{' '}
+                  <strong>Cloud Run → Variables &amp; Secrets</strong> หาก Deploy เป็นเว็บจริง):
                   <div className="mt-1 flex flex-wrap gap-1.5 font-mono text-[11px]">
                     <span className="px-2 py-0.5 rounded-lg bg-white border border-sky-200 text-[#123866]">
                       GOOGLE_APPS_SCRIPT_URL
@@ -666,7 +696,7 @@ export function GoogleDriveSyncCard({
                       GOOGLE_APPS_SCRIPT_SECRET
                     </span>
                   </div>
-                  เมื่อบันทึก Secrets แล้ว ทุกเครื่องที่เปิดเว็บนี้จะเชื่อมตรงกับ Google Drive และ Google Sheets เดียวกันทันทีโดยไม่ต้องล็อกอินครับ
+                  เมื่อบันทึกค่าครบแล้ว ทุกเครื่องที่เปิดเว็บนี้จะเชื่อมตรงกับ Google Drive และ Google Sheets เดียวกันทันทีโดยไม่ต้องล็อกอินครับ
                 </li>
               </ol>
 

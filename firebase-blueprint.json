@@ -1,0 +1,285 @@
+{
+  "entities": {
+    "WorkspaceRoster": {
+      "title": "WorkspaceRoster",
+      "description": "Master personnel roster shared in real time across HR devices.",
+      "type": "object",
+      "properties": {
+        "fileName": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Source Excel/CSV or Google Sheets title"
+        },
+        "employeeCount": {
+          "type": "number",
+          "description": "Total number of employees in the roster"
+        },
+        "employees": {
+          "type": "array",
+          "description": "Bounded list of employee roster records (max 500)"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last roster update"
+        }
+      },
+      "required": ["fileName", "employeeCount", "employees", "updatedAt"]
+    },
+    "WorkspaceSettings": {
+      "title": "WorkspaceSettings",
+      "description": "Shared attendance rules, public holidays, and late alert thresholds.",
+      "type": "object",
+      "properties": {
+        "rules": {
+          "type": "object",
+          "description": "Attendance rule thresholds (primary & secondary morning slots)"
+        },
+        "holidays": {
+          "type": "array",
+          "description": "Configured Thai public holidays (max 100)"
+        },
+        "lateAlertConfig": {
+          "type": "object",
+          "description": "Monthly late alert warning/critical thresholds"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last settings update"
+        }
+      },
+      "required": ["rules", "holidays", "lateAlertConfig", "updatedAt"]
+    },
+    "DailyAttendanceSnapshot": {
+      "title": "DailyAttendanceSnapshot",
+      "description": "Verified attendance records for a single working day keyed by YYYY-MM-DD.",
+      "type": "object",
+      "properties": {
+        "dateKey": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10,
+          "description": "Gregorian date key (YYYY-MM-DD)"
+        },
+        "rawDate": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Original date string from scan report"
+        },
+        "thaiDateLabel": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Thai Buddhist Era display date"
+        },
+        "pdfFileName": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Source PDF filename"
+        },
+        "savedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO timestamp when snapshot was generated"
+        },
+        "pdfEmployeeCount": {
+          "type": "number",
+          "description": "Number of employees parsed from PDF"
+        },
+        "records": {
+          "type": "array",
+          "description": "Bounded daily attendance records per employee (max 500)"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last snapshot update"
+        }
+      },
+      "required": [
+        "dateKey",
+        "rawDate",
+        "thaiDateLabel",
+        "pdfFileName",
+        "savedAt",
+        "pdfEmployeeCount",
+        "records",
+        "updatedAt"
+      ]
+    },
+    "PlannedLeave": {
+      "title": "PlannedLeave",
+      "description": "Pre-registered employee leave or official duty entry used to auto-fill missing scans.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128,
+          "description": "Unique planned leave entry ID"
+        },
+        "positionId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Employee position ID"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Employee full name"
+        },
+        "employmentType": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Employment classification"
+        },
+        "positionTitle": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Job title"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Leave type or reason"
+        },
+        "startDateKey": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10,
+          "description": "Start date (YYYY-MM-DD)"
+        },
+        "endDateKey": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10,
+          "description": "End date (YYYY-MM-DD)"
+        },
+        "excludeWeekendsAndHolidays": {
+          "type": "boolean",
+          "description": "Whether weekends and configured holidays are excluded"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional leave reference or note"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO timestamp when created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update"
+        }
+      },
+      "required": [
+        "id",
+        "positionId",
+        "fullName",
+        "employmentType",
+        "positionTitle",
+        "reason",
+        "startDateKey",
+        "endDateKey",
+        "excludeWeekendsAndHolidays",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable audit trail record capturing attendance, planned leave, roster, and settings changes.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128,
+          "description": "Unique audit log entry ID"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["remark", "planned_leave", "roster", "upload", "snapshot", "settings", "sync"],
+          "maxLength": 32,
+          "description": "Change category"
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Short Thai action label"
+        },
+        "targetName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Affected employee name, filename, or module"
+        },
+        "dateLabel": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Related working date or range"
+        },
+        "beforeValue": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Value before change"
+        },
+        "afterValue": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Value after change"
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Officer or workstation label who performed the action"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the audit log was created"
+        }
+      },
+      "required": [
+        "id",
+        "category",
+        "action",
+        "targetName",
+        "dateLabel",
+        "beforeValue",
+        "afterValue",
+        "actorName",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/workspace/roster": {
+      "schema": { "$ref": "#/entities/WorkspaceRoster" },
+      "description": "Singleton document storing the shared personnel master roster."
+    },
+    "/workspace/settings": {
+      "schema": { "$ref": "#/entities/WorkspaceSettings" },
+      "description": "Singleton document storing shared attendance rules and public holidays."
+    },
+    "/dailySnapshots/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyAttendanceSnapshot" },
+      "description": "Collection of daily attendance audit snapshots keyed by YYYY-MM-DD."
+    },
+    "/plannedLeaves/{leaveId}": {
+      "schema": { "$ref": "#/entities/PlannedLeave" },
+      "description": "Collection of pre-approved leave and official duty plans."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Append-only collection of HR attendance modification history logs."
+    }
+  }
+}

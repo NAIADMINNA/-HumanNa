@@ -86,6 +86,32 @@ import {
   savePlannedLeaves,
   type PlannedLeaveEntry,
 } from './utils/plannedLeaves';
+import {
+  appendAuditLogToFirestore,
+  deleteDailySnapshotFromFirestore,
+  deletePlannedLeaveFromFirestore,
+  saveDailySnapshotsBatchToFirestore,
+  saveDailySnapshotToFirestore,
+  savePlannedLeavesBatchToFirestore,
+  savePlannedLeaveToFirestore,
+  saveRosterToFirestore,
+  saveSettingsToFirestore,
+  subscribeToAuditLogs,
+  subscribeToDailySnapshots,
+  subscribeToPlannedLeaves,
+  subscribeToWorkspaceRoster,
+  subscribeToWorkspaceSettings,
+  testFirestoreConnection,
+} from './utils/firestoreSync';
+import {
+  createAuditLogId,
+  loadAuditActorName,
+  loadLocalAuditLogs,
+  saveAuditActorName,
+  saveLocalAuditLogs,
+  type AuditLogCategory,
+  type AuditLogEntry,
+} from './utils/auditLog';
 import { Sidebar, type AppView } from './components/Sidebar';
 import { SummaryStrip, type StatusFilter } from './components/SummaryStrip';
 import { DailyBriefingCard } from './components/DailyBriefingCard';
@@ -101,6 +127,7 @@ import { AuditDateNavigator } from './components/AuditDateNavigator';
 import { BatchLeaveModal } from './components/BatchLeaveModal';
 import { AdminPinModal } from './components/AdminPinModal';
 import { PlannedLeavesPanel } from './components/PlannedLeavesPanel';
+import { AuditLogPanel } from './components/AuditLogPanel';
 import {
   ExecutivePrintReportModal,
   type ExecutivePrintReportPayload,
@@ -336,6 +363,22 @@ export default function App() {
   const [driveUser, setDriveUser] = useState<User | null>(null);
   const [driveAccessToken, setDriveAccessToken] = useState<string | null>(null);
   const [workspaceBridgeEnabled, setWorkspaceBridgeEnabled] = useState(false);
+  const [bridgeUnavailableReason, setBridgeUnavailableReason] = useState<
+    'missing_env' | 'invalid_url' | 'no_backend' | null
+  >(null);
+  const firestoreHasDataRef = useRef({
+    roster: false,
+    snapshots: false,
+    plannedLeaves: false,
+  });
+  const remarkFirestoreTimersRef = useRef<Record<string, number>>({});
+  const remarkAuditBeforeRef = useRef<Record<string, string>>({});
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() =>
+    loadLocalAuditLogs()
+  );
+  const [auditActorName, setAuditActorName] = useState<string>(() =>
+    loadAuditActorName()
+  );
   const [isSigningInDrive, setIsSigningInDrive] = useState(false);
   const [isDriveBusy, setIsDriveBusy] = useState(false);
   const [targetDriveFolderId, setTargetDriveFolderId] = useState<string>(() => {
@@ -457,9 +500,116 @@ export default function App() {
     [isAdminLocked, requestAdminUnlock]
   );
 
-  const handleUpdateRules = useCallback((next: AttendanceRules) => {
-    setRules(normalizeAttendanceRules(next));
-  }, []);
+  const handleChangeAuditActorName = useCallback(
+    (nextName: string) => {
+      const clean = nextName.trim().slice(0, 100);
+      setAuditActorName(clean);
+      saveAuditActorName(clean);
+      showToast(
+        clean
+          ? `ตั้งชื่อผู้ดำเนินการเครื่องนี้เป็น "${clean}" แล้ว`
+          : 'ล้างชื่อเครื่องแล้ว (ใช้ค่าเริ่มต้น)'
+      );
+    },
+    [showToast]
+  );
+
+  const recordAuditLog = useCallback(
+    (params: {
+      category: AuditLogCategory;
+      action: string;
+      targetName?: string;
+      dateLabel?: string;
+      beforeValue?: string;
+      afterValue?: string;
+    }) => {
+      const actor =
+        auditActorName.trim() ||
+        driveUser?.displayName?.trim() ||
+        'เจ้าหน้าที่ (ไม่ระบุชื่อ)';
+      const entry: AuditLogEntry = {
+        id: createAuditLogId(),
+        category: params.category,
+        action: params.action,
+        targetName: params.targetName ?? '',
+        dateLabel: params.dateLabel ?? '',
+        beforeValue: params.beforeValue ?? '',
+        afterValue: params.afterValue ?? '',
+        actorName: actor,
+        createdAtIso: new Date().toISOString(),
+      };
+      setAuditLogs((prev) => {
+        const next = [entry, ...prev.filter((item) => item.id !== entry.id)].slice(
+          0,
+          250
+        );
+        saveLocalAuditLogs(next);
+        return next;
+      });
+      void appendAuditLogToFirestore(entry).catch(() => {});
+    },
+    [auditActorName, driveUser]
+  );
+
+  const recordAuditLogRef = useRef(recordAuditLog);
+  recordAuditLogRef.current = recordAuditLog;
+
+  const handleUpdateRules = useCallback(
+    (next: AttendanceRules) => {
+      const normalized = normalizeAttendanceRules(next);
+      setRules(normalized);
+      void saveSettingsToFirestore({
+        rules: normalized,
+        holidays,
+        lateAlertConfig,
+      }).catch(() => {});
+      recordAuditLogRef.current({
+        category: 'settings',
+        action: 'ปรับเกณฑ์เวลาเข้า–ออกงาน',
+        targetName: 'เกณฑ์เวลาปฏิบัติงาน',
+        afterValue: `รอบหลัก ${normalized.morningStartPrimary} / รอบรอง ${normalized.morningStartSecondary} น.`,
+      });
+    },
+    [holidays, lateAlertConfig]
+  );
+
+  const handleUpdateHolidays = useCallback(
+    (nextHolidays: PublicHoliday[]) => {
+      setHolidays(nextHolidays);
+      void saveSettingsToFirestore({
+        rules,
+        holidays: nextHolidays,
+        lateAlertConfig,
+      }).catch(() => {});
+      recordAuditLogRef.current({
+        category: 'settings',
+        action: 'อัปเดตปฏิทินวันหยุดราชการ',
+        targetName: 'วันหยุดนักขัตฤกษ์',
+        afterValue: `${nextHolidays.length} วัน`,
+      });
+    },
+    [lateAlertConfig, rules]
+  );
+
+  const handleUpdateLateAlertConfig = useCallback(
+    (nextConfig: LateAlertConfig) => {
+      setLateAlertConfig(nextConfig);
+      void saveSettingsToFirestore({
+        rules,
+        holidays,
+        lateAlertConfig: nextConfig,
+      }).catch(() => {});
+      recordAuditLogRef.current({
+        category: 'settings',
+        action: 'ปรับเกณฑ์แจ้งเตือนมาสายสะสม',
+        targetName: 'เกณฑ์แจ้งเตือนรายเดือน',
+        afterValue: nextConfig.enabled
+          ? `เปิดแจ้งเตือน · สายเกิน ${nextConfig.maxLateCountPerMonth} ครั้ง/เดือน หรือ ${nextConfig.maxLateMinutesPerMonth} นาที/เดือน`
+          : 'ปิดการแจ้งเตือนมาสายสะสม',
+      });
+    },
+    [holidays, rules]
+  );
 
   const handleSelectMorningSlot = useCallback((slot: MorningRuleSlot) => {
     setRules((prev) =>
@@ -877,6 +1027,14 @@ export default function App() {
             setConfirmModal(null);
 
             const folderLabel = refreshed.folder.name || activeFolderLabel;
+            if (sheetTitleSaved) {
+              recordAuditLogRef.current({
+                category: 'sync',
+                action: 'ซิงค์ข้อมูลลง Google Sheets',
+                targetName: sheetTitleSaved,
+                afterValue: sheetSync?.summaryLabel || 'อัปเดตข้อมูลล่าสุด',
+              });
+            }
             if (sheetTitleSaved && driveItems.length > 0) {
               showToast(
                 `เก็บไฟล์ ${driveItems.length} รายการลง Drive "${folderLabel}" และบันทึกข้อมูล 2 รูปแบบลง Google Sheets "${sheetTitleSaved}" สำเร็จแล้ว`
@@ -961,6 +1119,13 @@ export default function App() {
               `${sheetData.title} (Google Sheets)`,
               sheetData.roster
             );
+            if (!firestoreHasDataRef.current.roster) {
+              firestoreHasDataRef.current.roster = true;
+              void saveRosterToFirestore(
+                `${sheetData.title} (Google Sheets)`,
+                sheetData.roster
+              ).catch(() => {});
+            }
             restoredParts.push(
               `รายชื่อจาก Google Sheets (${sheetData.roster.length} คน)`
             );
@@ -972,6 +1137,10 @@ export default function App() {
             );
             saveDailyArchive(sortedRemote);
             setDailySnapshots(sortedRemote);
+            if (!firestoreHasDataRef.current.snapshots) {
+              firestoreHasDataRef.current.snapshots = true;
+              void saveDailySnapshotsBatchToFirestore(sortedRemote).catch(() => {});
+            }
             if (!latestPdf) {
               syncActiveWorkspaceAfterSnapshotsChange(sortedRemote, true);
             }
@@ -982,6 +1151,15 @@ export default function App() {
           if (sheetData.plannedLeaves !== undefined) {
             savePlannedLeaves(sheetData.plannedLeaves);
             setPlannedLeaves(sheetData.plannedLeaves);
+            if (
+              !firestoreHasDataRef.current.plannedLeaves &&
+              sheetData.plannedLeaves.length > 0
+            ) {
+              firestoreHasDataRef.current.plannedLeaves = true;
+              void savePlannedLeavesBatchToFirestore(
+                sheetData.plannedLeaves
+              ).catch(() => {});
+            }
             if (sheetData.plannedLeaves.length > 0) {
               restoredParts.push(
                 `แผนลาล่วงหน้า (${sheetData.plannedLeaves.length} รายการ)`
@@ -1176,9 +1354,9 @@ export default function App() {
   const lastLiveSyncAtRef = useRef(0);
 
   const syncFromBridgeNow = useCallback(
-    async (options: { background?: boolean; silentToast?: boolean } = {}) => {
-      if (isDriveBusyRef.current) return;
-      if (options.background && hasPendingEditsRef.current) return;
+    async (options: { background?: boolean; silentToast?: boolean } = {}): Promise<boolean> => {
+      if (isDriveBusyRef.current) return false;
+      if (options.background && hasPendingEditsRef.current) return false;
       lastLiveSyncAtRef.current = Date.now();
       if (!options.background) {
         setIsDriveBusy(true);
@@ -1197,6 +1375,7 @@ export default function App() {
             background: options.background,
           });
         }
+        return true;
       } catch (err) {
         if (!options.background) {
           handleDriveErrorRef.current(
@@ -1204,6 +1383,7 @@ export default function App() {
             'ไม่สามารถเชื่อมต่อ Google Drive / Sheets ผ่านโหมดไม่ต้อง Login ได้'
           );
         }
+        return false;
       } finally {
         if (!options.background) {
           setIsDriveBusy(false);
@@ -1213,35 +1393,132 @@ export default function App() {
     [targetDriveFolderId]
   );
 
+  const selectedDateRef = useRef(selectedDate);
+  selectedDateRef.current = selectedDate;
+  const syncActiveWorkspaceRef = useRef(syncActiveWorkspaceAfterSnapshotsChange);
+  syncActiveWorkspaceRef.current = syncActiveWorkspaceAfterSnapshotsChange;
+
+  // Real-time Firebase Firestore subscriptions (instant live sync across all devices without requiring login)
+  useEffect(() => {
+    void testFirestoreConnection();
+
+    const unsubRoster = subscribeToWorkspaceRoster((payload) => {
+      if (!payload || payload.employees.length === 0) return;
+      firestoreHasDataRef.current.roster = true;
+      setExcelEmployees(payload.employees);
+      setExcelFileName(payload.fileName);
+      saveMasterRosterToStorage(payload.fileName, payload.employees);
+      setIsLoading(false);
+    });
+
+    const unsubSnapshots = subscribeToDailySnapshots((remoteSnapshots) => {
+      if (remoteSnapshots.length === 0) return;
+      firestoreHasDataRef.current.snapshots = true;
+      markArchiveClearedByAdmin(false);
+      saveDailyArchive(remoteSnapshots);
+      setDailySnapshots(remoteSnapshots);
+      const hasSelected = Boolean(selectedDateRef.current);
+      if (!hasSelected) {
+        syncActiveWorkspaceRef.current(remoteSnapshots, true);
+      } else {
+        const curKey = normalizeDateKey(selectedDateRef.current).dateKey;
+        const stillExists = remoteSnapshots.some((s) => s.dateKey === curKey);
+        if (!stillExists) {
+          syncActiveWorkspaceRef.current(remoteSnapshots, true);
+        }
+      }
+      setIsLoading(false);
+    });
+
+    const unsubPlanned = subscribeToPlannedLeaves((entries) => {
+      if (entries.length === 0 && !firestoreHasDataRef.current.plannedLeaves) {
+        return;
+      }
+      firestoreHasDataRef.current.plannedLeaves = entries.length > 0;
+      savePlannedLeaves(entries);
+      setPlannedLeaves(entries);
+    });
+
+    const unsubSettings = subscribeToWorkspaceSettings((payload) => {
+      if (!payload) return;
+      setRules(normalizeAttendanceRules(payload.rules));
+      setHolidays(payload.holidays);
+      setLateAlertConfig(payload.lateAlertConfig);
+    });
+
+    const unsubAuditLogs = subscribeToAuditLogs((remoteLogs) => {
+      if (remoteLogs.length === 0) return;
+      saveLocalAuditLogs(remoteLogs);
+      setAuditLogs(remoteLogs);
+    });
+
+    const timersMap = remarkFirestoreTimersRef.current;
+    return () => {
+      unsubRoster();
+      unsubSnapshots();
+      unsubPlanned();
+      unsubSettings();
+      unsubAuditLogs();
+      Object.values(timersMap).forEach((t) => window.clearTimeout(t));
+    };
+  }, []);
+
   // Auto-connect direct no-login Google Drive / Sheets bridge if configured on server
   useEffect(() => {
     let cancelled = false;
+    let retryTimer: number | null = null;
     void (async () => {
       const status = await checkWorkspaceBridgeStatus();
-      if (cancelled || !status.enabled) return;
+      if (cancelled) return;
+      if (!status.enabled) {
+        setBridgeUnavailableReason(
+          status.reason && status.reason !== 'ok' ? status.reason : 'missing_env'
+        );
+        return;
+      }
 
+      setBridgeUnavailableReason(null);
       setWorkspaceBridgeEnabled(true);
       setDriveAccessToken((prev) => prev || WORKSPACE_BRIDGE_TOKEN);
-      await syncFromBridgeNow({ background: false, silentToast: true });
+      // Only bootstrap from Google Sheets if Firestore does not yet have live data
+      const ok = await syncFromBridgeNow({ background: false, silentToast: true });
+      if (!ok && !cancelled) {
+        retryTimer = window.setTimeout(() => {
+          if (!cancelled) {
+            void syncFromBridgeNow({ background: false, silentToast: true });
+          }
+        }, 2500);
+      }
     })();
 
     return () => {
       cancelled = true;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
     };
   }, [syncFromBridgeNow]);
 
-  // Real-time background refresh every 30s and whenever user returns to the tab
+  // Fallback background refresh from Google Sheets only when Firestore is not yet populated
   useEffect(() => {
     if (!workspaceBridgeEnabled) return;
 
     const intervalId = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      if (
+        document.visibilityState === 'visible' &&
+        !firestoreHasDataRef.current.snapshots
+      ) {
         void syncFromBridgeNow({ background: true, silentToast: true });
       }
     }, 30_000);
 
     const handleVisibilityOrFocus = () => {
-      if (document.visibilityState !== 'visible') return;
+      if (
+        document.visibilityState !== 'visible' ||
+        firestoreHasDataRef.current.snapshots
+      ) {
+        return;
+      }
       if (Date.now() - lastLiveSyncAtRef.current < 10_000) return;
       void syncFromBridgeNow({ background: true, silentToast: true });
     };
@@ -1436,6 +1713,11 @@ export default function App() {
               `${sheetData.title} (Google Sheets)`,
               sheetData.roster
             );
+            firestoreHasDataRef.current.roster = true;
+            void saveRosterToFirestore(
+              `${sheetData.title} (Google Sheets)`,
+              sheetData.roster
+            ).catch(() => {});
             loadedParts.push(`รายชื่อ ${sheetData.roster.length} คน`);
           }
           if (sheetData.snapshots.length > 0) {
@@ -1443,11 +1725,19 @@ export default function App() {
               mergeDailySnapshots(prev, sheetData.snapshots)
             );
             setRemarks({});
+            firestoreHasDataRef.current.snapshots = true;
+            void saveDailySnapshotsBatchToFirestore(sheetData.snapshots).catch(
+              () => {}
+            );
             loadedParts.push(`ข้อมูลรายวัน ${sheetData.snapshots.length} วัน`);
           }
           if (sheetData.plannedLeaves && sheetData.plannedLeaves.length > 0) {
             setPlannedLeaves(sheetData.plannedLeaves);
             savePlannedLeaves(sheetData.plannedLeaves);
+            firestoreHasDataRef.current.plannedLeaves = true;
+            void savePlannedLeavesBatchToFirestore(
+              sheetData.plannedLeaves
+            ).catch(() => {});
             loadedParts.push(
               `แผนการลาล่วงหน้า ${sheetData.plannedLeaves.length} รายการ`
             );
@@ -1731,6 +2021,14 @@ export default function App() {
         setHasUnsavedLocalUpload(true);
         setConfirmedIds({});
         saveMasterRosterToStorage(file.name, parsed);
+        firestoreHasDataRef.current.roster = true;
+        void saveRosterToFirestore(file.name, parsed).catch(() => {});
+        recordAuditLogRef.current({
+          category: 'upload',
+          action: 'นำเข้าไฟล์รายชื่อบุคลากร (Excel/CSV)',
+          targetName: file.name,
+          afterValue: `${parsed.length} รายชื่อ`,
+        });
         showToast(`อัปเดตทะเบียนรายชื่อหลักสำเร็จ (${parsed.length} รายการ)`);
 
         if (autoPromptAfterUpload) {
@@ -1796,6 +2094,7 @@ export default function App() {
         // Auto-save all dates present in the uploaded PDF into the daily archive
         let updatedArchive = dailySnapshots;
         const uploadedDateKeys: string[] = [];
+        const uploadedSnaps: DailyAuditSnapshot[] = [];
         let totalAutoFilled = 0;
         if (excelEmployees.length > 0 && parsed.availableDates.length > 0) {
           markArchiveClearedByAdmin(false);
@@ -1828,10 +2127,23 @@ export default function App() {
               autoFilled.records
             );
             uploadedDateKeys.push(snap.dateKey);
+            uploadedSnaps.push(snap);
             updatedArchive = upsertDailySnapshot(updatedArchive, snap);
           }
           setDailySnapshots(updatedArchive);
+          if (uploadedSnaps.length > 0) {
+            firestoreHasDataRef.current.snapshots = true;
+            void saveDailySnapshotsBatchToFirestore(uploadedSnaps).catch(() => {});
+          }
         }
+
+        recordAuditLogRef.current({
+          category: 'upload',
+          action: 'นำเข้าไฟล์รายงานเวลา (PDF)',
+          targetName: file.name,
+          dateLabel: parsed.availableDates[0] ?? '',
+          afterValue: `${parsed.employees.length} รายชื่อ · ${parsed.availableDates.length} วันทำการ`,
+        });
 
         showToast(
           totalAutoFilled > 0
@@ -1905,6 +2217,7 @@ export default function App() {
       let latestFileName = '';
       const uploadedPdfs: Array<{ fileName: string; data: ArrayBuffer }> = [];
       const uploadedDateKeys: string[] = [];
+      const uploadedSnaps: DailyAuditSnapshot[] = [];
 
       try {
         markArchiveClearedByAdmin(false);
@@ -1953,12 +2266,23 @@ export default function App() {
               autoFilled.records
             );
             uploadedDateKeys.push(snap.dateKey);
+            uploadedSnaps.push(snap);
             updatedArchive = upsertDailySnapshot(updatedArchive, snap);
             importedDays++;
           }
         }
 
         setDailySnapshots(updatedArchive);
+        if (uploadedSnaps.length > 0) {
+          firestoreHasDataRef.current.snapshots = true;
+          void saveDailySnapshotsBatchToFirestore(uploadedSnaps).catch(() => {});
+        }
+        recordAuditLogRef.current({
+          category: 'upload',
+          action: 'นำเข้าไฟล์ PDF แบบกลุ่ม',
+          targetName: `${uploadedPdfs.length} ไฟล์ PDF`,
+          afterValue: `บันทึก ${importedDays} วันทำการ`,
+        });
         setHasUnsavedLocalUpload(true);
         if (uploadedPdfs.length > 0) {
           setPendingDrivePdfUploads((prev) => {
@@ -2251,6 +2575,8 @@ export default function App() {
     );
     const updatedArchive = upsertDailySnapshot(dailySnapshots, snap);
     setDailySnapshots(updatedArchive);
+    firestoreHasDataRef.current.snapshots = true;
+    void saveDailySnapshotToFirestore(snap).catch(() => {});
     showToast(
       `บันทึกยอดประจำวันที่ ${snap.thaiDateLabel} ลงคลังรายเดือนเรียบร้อยแล้ว`
     );
@@ -2341,8 +2667,17 @@ export default function App() {
   const handleDeleteDaySnapshot = useCallback(
     (dateKey: string) => {
       const performDelete = () => {
+        const removedSnap = dailySnapshots.find((s) => s.dateKey === dateKey);
         const next = deleteDailySnapshot(dailySnapshots, dateKey);
         setDailySnapshots(next);
+        void deleteDailySnapshotFromFirestore(dateKey).catch(() => {});
+        recordAuditLogRef.current({
+          category: 'snapshot',
+          action: 'ลบข้อมูลวันทำการออกจากคลัง',
+          targetName: removedSnap?.pdfFileName || dateKey,
+          dateLabel: removedSnap?.thaiDateLabel || dateKey,
+          beforeValue: `${removedSnap?.records.length ?? 0} รายการ`,
+        });
         syncActiveWorkspaceAfterSnapshotsChange(next);
         showToast('ลบข้อมูลวันที่เลือกและปรับหน้าระบบเรียบร้อยแล้ว');
       };
@@ -2412,6 +2747,15 @@ export default function App() {
               );
               saveDailyArchive(remaining);
               setDailySnapshots(remaining);
+              for (const dk of scope.dateKeys) {
+                void deleteDailySnapshotFromFirestore(dk).catch(() => {});
+              }
+              recordAuditLogRef.current({
+                category: 'snapshot',
+                action: `ลบข้อมูลรายวัน (${scope.label})`,
+                targetName: `${count} วันทำการ`,
+                beforeValue: scope.dateKeys.slice(0, 5).join(', '),
+              });
               syncActiveWorkspaceAfterSnapshotsChange(remaining);
               setConfirmModal(null);
               showToast(
@@ -2468,7 +2812,14 @@ export default function App() {
         };
         const next = [...prev, newEmp];
         saveMasterRosterToStorage(excelFileName, next);
+        void saveRosterToFirestore(excelFileName, next).catch(() => {});
         return next;
+      });
+      recordAuditLogRef.current({
+        category: 'roster',
+        action: 'เพิ่มบุคลากรใหม่',
+        targetName: input.fullName.trim(),
+        afterValue: `${normalizedType} · ${input.positionTitle.trim() || 'ไม่ระบุตำแหน่ง'}`,
       });
       showToast(`เพิ่ม "${input.fullName.trim()}" เข้าทะเบียนบุคลากรเรียบร้อยแล้ว`);
     },
@@ -2506,6 +2857,7 @@ export default function App() {
             : e
         );
         saveMasterRosterToStorage(excelFileName, next);
+        void saveRosterToFirestore(excelFileName, next).catch(() => {});
         return next;
       });
 
@@ -2526,9 +2878,19 @@ export default function App() {
           ),
         }));
         saveDailyArchive(updatedSnapshots);
+        if (updatedSnapshots.length > 0) {
+          void saveDailySnapshotsBatchToFirestore(updatedSnapshots).catch(() => {});
+        }
         return updatedSnapshots;
       });
 
+      recordAuditLogRef.current({
+        category: 'roster',
+        action: 'แก้ไขข้อมูลบุคลากร',
+        targetName: nextName,
+        beforeValue: targetFullName,
+        afterValue: `${nextName} (${normalizedType} · ${nextTitle})`,
+      });
       showToast(`บันทึกการแก้ไขข้อมูล "${nextName}" เรียบร้อยแล้ว`);
     },
     [excelFileName, showToast]
@@ -2546,6 +2908,7 @@ export default function App() {
           (e) => !(e.rowIndex === targetRowIndex && e.fullName === targetFullName)
         );
         saveMasterRosterToStorage(excelFileName, next);
+        void saveRosterToFirestore(excelFileName, next).catch(() => {});
         return next;
       });
 
@@ -2557,6 +2920,12 @@ export default function App() {
         };
         setRetiredEmployees((prev) => [entry, ...prev]);
       }
+      recordAuditLogRef.current({
+        category: 'roster',
+        action: 'ปรับบุคลากรเป็นพ้นสภาพ',
+        targetName: targetFullName,
+        afterValue: reason,
+      });
       showToast(`ปรับสถานะ "${targetFullName}" เป็นพ้นสภาพ (${reason}) แล้ว`);
     },
     [excelEmployees, excelFileName, showToast]
@@ -2575,7 +2944,14 @@ export default function App() {
         };
         const next = [...prev, restored];
         saveMasterRosterToStorage(excelFileName, next);
+        void saveRosterToFirestore(excelFileName, next).catch(() => {});
         return next;
+      });
+      recordAuditLogRef.current({
+        category: 'roster',
+        action: 'กู้คืนบุคลากรกลับเข้าทะเบียน',
+        targetName: target.employee.fullName,
+        afterValue: target.employee.employmentType,
       });
       showToast(
         `กู้คืน "${target.employee.fullName}" กลับเข้าทะเบียนบุคลากรแล้ว`
@@ -2648,6 +3024,11 @@ export default function App() {
           payload.masterRoster.fileName,
           payload.masterRoster.employees
         );
+        firestoreHasDataRef.current.roster = true;
+        void saveRosterToFirestore(
+          payload.masterRoster.fileName,
+          payload.masterRoster.employees
+        ).catch(() => {});
       }
 
       if (payload.dailySnapshots.length > 0) {
@@ -2657,8 +3038,16 @@ export default function App() {
         markArchiveClearedByAdmin(false);
         setDailySnapshots(sortedSnaps);
         saveDailyArchive(sortedSnaps);
+        firestoreHasDataRef.current.snapshots = true;
+        void saveDailySnapshotsBatchToFirestore(sortedSnaps).catch(() => {});
         syncActiveWorkspaceAfterSnapshotsChange(sortedSnaps, true);
       }
+
+      void saveSettingsToFirestore({
+        rules: nextRules,
+        holidays: payload.holidays,
+        lateAlertConfig: payload.lateAlertConfig,
+      }).catch(() => {});
 
       showToast(
         `กู้คืนข้อมูลทั้งระบบเรียบร้อยแล้ว (${payload.masterRoster.employees.length} คน · ${payload.dailySnapshots.length} วันทำการ)`
@@ -2709,6 +3098,9 @@ export default function App() {
         const targetEmp = excelEmployees.find(
           (emp) => `row-${emp.rowIndex}` === recordKey
         );
+        const auditKey = `${activeDateInfo.dateKey}::${recordKey}`;
+        const empLabel = targetEmp?.fullName || recordKey;
+        const thaiDateLabel = activeDateInfo.thaiDateLabel;
         setDailySnapshots((prev) => {
           let changed = false;
           const next = prev.map((snap) => {
@@ -2720,6 +3112,9 @@ export default function App() {
                 (targetEmp ? doesSnapshotRecordMatchEmployee(r, targetEmp) : false);
               if (!isMatch) return r;
               matchedAny = true;
+              if (!(auditKey in remarkAuditBeforeRef.current)) {
+                remarkAuditBeforeRef.current[auditKey] = r.remark ?? '';
+              }
               return { ...r, remark };
             });
             if (!matchedAny) return snap;
@@ -2733,12 +3128,40 @@ export default function App() {
               records: updatedRecords,
             };
           });
-          if (changed) saveDailyArchive(next);
+          if (changed) {
+            saveDailyArchive(next);
+            const updatedSnap = next.find(
+              (s) => s.dateKey === activeDateInfo.dateKey
+            );
+            if (updatedSnap) {
+              const dk = updatedSnap.dateKey;
+              const prevTimer = remarkFirestoreTimersRef.current[dk];
+              if (prevTimer) window.clearTimeout(prevTimer);
+              remarkFirestoreTimersRef.current[dk] = window.setTimeout(() => {
+                delete remarkFirestoreTimersRef.current[dk];
+                void saveDailySnapshotToFirestore(updatedSnap).catch(() => {});
+                const origBefore = (
+                  remarkAuditBeforeRef.current[auditKey] ?? ''
+                ).trim();
+                delete remarkAuditBeforeRef.current[auditKey];
+                const finalAfter = remark.trim();
+                if (origBefore !== finalAfter) {
+                  recordAuditLogRef.current({
+                    category: 'remark',
+                    action: finalAfter ? 'แก้ไขหมายเหตุรายวัน' : 'ล้างหมายเหตุรายวัน',
+                    targetName: empLabel,
+                    dateLabel: thaiDateLabel,
+                    beforeValue: origBefore || '(ว่าง)',
+                    afterValue: finalAfter || '(ล้างเหตุผล)',
+                  });
+                }
+              }, 1200);
+            }
+          }
           return changed ? next : prev;
         });
 
         const changeId = `${activeDateInfo.dateKey}::${recordKey}`;
-        const empLabel = targetEmp?.fullName || recordKey;
         const remarkLabel = remark.trim() || 'ล้างเหตุผล';
         setPendingSheetChanges((prev) => [
           ...prev.filter((c) => c.id !== changeId),
@@ -2760,6 +3183,7 @@ export default function App() {
         (emp) => `row-${emp.rowIndex}` === employeeKey
       );
       setDailySnapshots((prev) => {
+        const changedSnaps: DailyAuditSnapshot[] = [];
         const next = prev.map((snap) => {
           if (!targetSet.has(snap.dateKey)) return snap;
           const updatedRecords = snap.records.map((r) => {
@@ -2771,19 +3195,31 @@ export default function App() {
           const unresolvedCount = updatedRecords.filter((r) =>
             isRecordPendingAction(r)
           ).length;
-          return {
+          const updatedSnap = {
             ...snap,
             unresolvedCount,
             records: updatedRecords,
           };
+          changedSnaps.push(updatedSnap);
+          return updatedSnap;
         });
         saveDailyArchive(next);
+        if (changedSnaps.length > 0) {
+          void saveDailySnapshotsBatchToFirestore(changedSnaps).catch(() => {});
+        }
         return next;
       });
       if (activeDateInfo?.dateKey && targetSet.has(activeDateInfo.dateKey)) {
         setRemarks((prev) => ({ ...prev, [employeeKey]: remark }));
       }
       const empLabel = targetEmp?.fullName || employeeKey;
+      recordAuditLogRef.current({
+        category: 'remark',
+        action: `บันทึกเหตุผลหลายวัน (${dateKeys.length} วัน)`,
+        targetName: empLabel,
+        dateLabel: dateKeys.length > 1 ? `${dateKeys[0]} – ${dateKeys[dateKeys.length - 1]}` : dateKeys[0] ?? '',
+        afterValue: remark,
+      });
       setPendingSheetChanges((prev) => {
         const nextList = [...prev];
         for (const dk of dateKeys) {
@@ -2813,8 +3249,9 @@ export default function App() {
       const remarkText = formatPlannedLeaveRemark(entry);
       let backfilledCount = 0;
 
-      setDailySnapshots((prev) =>
-        prev.map((snap) => {
+      setDailySnapshots((prev) => {
+        const changedSnaps: DailyAuditSnapshot[] = [];
+        const next = prev.map((snap) => {
           if (!workdays.has(snap.dateKey)) return snap;
           let changed = false;
           const nextRecords = snap.records.map((rec) => {
@@ -2848,13 +3285,19 @@ export default function App() {
                 r.status === 'late_and_early_out') &&
               !r.remark.trim()
           ).length;
-          return {
+          const updatedSnap = {
             ...snap,
             records: nextRecords,
             unresolvedCount: nextUnresolved,
           };
-        })
-      );
+          changedSnaps.push(updatedSnap);
+          return updatedSnap;
+        });
+        if (changedSnaps.length > 0) {
+          void saveDailySnapshotsBatchToFirestore(changedSnaps).catch(() => {});
+        }
+        return next;
+      });
 
       return backfilledCount;
     },
@@ -2873,23 +3316,27 @@ export default function App() {
           b.startDateKey.localeCompare(a.startDateKey)
         )
       );
+      firestoreHasDataRef.current.plannedLeaves = true;
+      void savePlannedLeaveToFirestore(entry).catch(() => {});
       backfillSnapshotsWithPlannedLeave(entry);
+      const rangeLabel = formatThaiDateRange(entry.startDateKey, entry.endDateKey);
+      recordAuditLogRef.current({
+        category: 'planned_leave',
+        action: 'บันทึกแผนการลาล่วงหน้า',
+        targetName: entry.fullName,
+        dateLabel: rangeLabel,
+        afterValue: formatPlannedLeaveRemark(entry),
+      });
       setPendingSheetChanges((prev) => [
         ...prev.filter((p) => p.id !== `plan_${entry.id}`),
         {
           id: `plan_${entry.id}`,
           dateKey: entry.startDateKey,
-          label: `แผนลาล่วงหน้า: ${entry.fullName} → ${entry.reason} (${formatThaiDateRange(
-            entry.startDateKey,
-            entry.endDateKey
-          )})`,
+          label: `แผนลาล่วงหน้า: ${entry.fullName} → ${entry.reason} (${rangeLabel})`,
         },
       ]);
       showToast(
-        `บันทึกแผน "${entry.reason}" ของ ${entry.fullName} (${formatThaiDateRange(
-          entry.startDateKey,
-          entry.endDateKey
-        )}) เรียบร้อยแล้ว`
+        `บันทึกแผน "${entry.reason}" ของ ${entry.fullName} (${rangeLabel}) เรียบร้อยแล้ว`
       );
     },
     [backfillSnapshotsWithPlannedLeave, showToast]
@@ -2897,12 +3344,25 @@ export default function App() {
 
   const handleUpdatePlannedLeave = useCallback(
     (updated: PlannedLeaveEntry) => {
+      const previous = plannedLeaves.find((item) => item.id === updated.id);
       setPlannedLeaves((prev) =>
         prev
           .map((item) => (item.id === updated.id ? updated : item))
           .sort((a, b) => b.startDateKey.localeCompare(a.startDateKey))
       );
+      firestoreHasDataRef.current.plannedLeaves = true;
+      void savePlannedLeaveToFirestore(updated).catch(() => {});
       backfillSnapshotsWithPlannedLeave(updated);
+      recordAuditLogRef.current({
+        category: 'planned_leave',
+        action: 'แก้ไขแผนการลาล่วงหน้า',
+        targetName: updated.fullName,
+        dateLabel: formatThaiDateRange(updated.startDateKey, updated.endDateKey),
+        beforeValue: previous
+          ? `${formatPlannedLeaveRemark(previous)} (${formatThaiDateRange(previous.startDateKey, previous.endDateKey)})`
+          : '',
+        afterValue: formatPlannedLeaveRemark(updated),
+      });
       setPendingSheetChanges((prev) => [
         ...prev.filter((p) => p.id !== `plan_${updated.id}`),
         {
@@ -2913,14 +3373,22 @@ export default function App() {
       ]);
       showToast(`อัปเดตแผนการลาล่วงหน้าของ ${updated.fullName} เรียบร้อยแล้ว`);
     },
-    [backfillSnapshotsWithPlannedLeave, showToast]
+    [backfillSnapshotsWithPlannedLeave, plannedLeaves, showToast]
   );
 
   const handleDeletePlannedLeave = useCallback(
     (id: string) => {
       const target = plannedLeaves.find((item) => item.id === id);
       setPlannedLeaves((prev) => prev.filter((item) => item.id !== id));
+      void deletePlannedLeaveFromFirestore(id).catch(() => {});
       if (target) {
+        recordAuditLogRef.current({
+          category: 'planned_leave',
+          action: 'ลบแผนการลาล่วงหน้า',
+          targetName: target.fullName,
+          dateLabel: formatThaiDateRange(target.startDateKey, target.endDateKey),
+          beforeValue: formatPlannedLeaveRemark(target),
+        });
         setPendingSheetChanges((prev) => [
           ...prev.filter((p) => p.id !== `plan_${id}`),
           {
@@ -3154,6 +3622,7 @@ export default function App() {
         ? 'ตรวจสอบเวลาเข้างานตอนเช้า (แยกรายวัน)'
         : 'ตารางตรวจสอบเวลารายวัน (ครบวัน)',
     planned_leaves: 'ทะเบียนการลาล่วงหน้าและไปราชการ',
+    audit_log: 'ประวัติการแก้ไขข้อมูลย้อนหลัง',
     pdf_names: 'รายชื่อ-นามสกุลที่อ่านได้จากไฟล์ PDF',
     anomalies: 'รายการผิดปกติและต้องตรวจสอบ',
     setup: 'นำเข้าไฟล์และตั้งค่าเกณฑ์เวลา',
@@ -3173,6 +3642,7 @@ export default function App() {
         anomalyCount={matchResult?.summary.anomaliesCount ?? 0}
         savedDaysCount={dailySnapshots.length}
         plannedLeavesCount={upcomingPlannedLeavesCount}
+        auditLogsCount={auditLogs.length}
         excelFileName={excelFileName}
         pdfFileName={pdfFileName}
         reportDateRange={pdfResult?.dateRange ?? ''}
@@ -3380,9 +3850,9 @@ export default function App() {
               rules={rules}
               onUpdateRules={handleUpdateRules}
               holidays={holidays}
-              onUpdateHolidays={setHolidays}
+              onUpdateHolidays={handleUpdateHolidays}
               lateAlertConfig={lateAlertConfig}
-              onUpdateLateAlertConfig={setLateAlertConfig}
+              onUpdateLateAlertConfig={handleUpdateLateAlertConfig}
               adminPinEnabled={adminPinConfig.enabled}
               isAdminUnlocked={isAdminUnlocked}
               onRequestUnlock={() => requestAdminUnlock()}
@@ -3401,6 +3871,7 @@ export default function App() {
                   user={driveUser}
                   isConnected={Boolean(driveAccessToken)}
                   isBridgeMode={isWorkspaceBridgeToken(driveAccessToken)}
+                  bridgeUnavailableReason={bridgeUnavailableReason}
                   isSigningIn={isSigningInDrive}
                   isDriveBusy={isDriveBusy}
                   driveFolderId={targetDriveFolderId}
@@ -3471,6 +3942,13 @@ export default function App() {
               onDeleteEntry={handleDeletePlannedLeave}
               onSyncToSheet={handleSyncPlannedLeavesToSheet}
               onOpenEmployeeProfile={(emp) => setProfileTarget(emp)}
+            />
+          ) : effectiveActiveView === 'audit_log' ? (
+            <AuditLogPanel
+              logs={auditLogs}
+              actorName={auditActorName}
+              googleUserDisplayName={driveUser?.displayName ?? null}
+              onChangeActorName={handleChangeAuditActorName}
             />
           ) : isLoading || (isDriveBusy && dailySnapshots.length === 0) ? (
             <div className="space-y-4">

@@ -4,6 +4,7 @@ export interface WorkspaceBridgeStatus {
   enabled: boolean;
   hasUrl: boolean;
   hasSecret: boolean;
+  reason?: 'ok' | 'missing_env' | 'invalid_url' | 'no_backend';
 }
 
 export function isWorkspaceBridgeToken(
@@ -12,31 +13,63 @@ export function isWorkspaceBridgeToken(
   return token === WORKSPACE_BRIDGE_TOKEN;
 }
 
+function resolveBridgeApiPath(subpath: string): string {
+  const base =
+    typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL
+      ? String(import.meta.env.BASE_URL)
+      : '/';
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  const cleanSub = subpath.replace(/^\/+/, '');
+  return `${normalizedBase}${cleanSub}`;
+}
+
 export async function checkWorkspaceBridgeStatus(): Promise<WorkspaceBridgeStatus> {
-  try {
-    const resp = await fetch('/api/workspace-bridge/status', {
-      cache: 'no-store',
-    });
-    if (!resp.ok) {
-      return { enabled: false, hasUrl: false, hasSecret: false };
+  const candidateUrls = Array.from(
+    new Set([
+      resolveBridgeApiPath('api/workspace-bridge/status'),
+      '/api/workspace-bridge/status',
+    ])
+  );
+
+  for (const url of candidateUrls) {
+    try {
+      const resp = await fetch(url, {
+        cache: 'no-store',
+      });
+      if (!resp.ok) continue;
+      const contentType = resp.headers.get('content-type') ?? '';
+      if (!contentType.includes('application/json')) continue;
+      const data = (await resp.json()) as Partial<WorkspaceBridgeStatus>;
+      const enabled = Boolean(data.enabled);
+      const hasUrl = Boolean(data.hasUrl);
+      const hasSecret = Boolean(data.hasSecret);
+      const reason = enabled
+        ? 'ok'
+        : hasUrl && hasSecret
+        ? 'invalid_url'
+        : 'missing_env';
+      return { enabled, hasUrl, hasSecret, reason };
+    } catch {
+      // Try next candidate
     }
-    const data = (await resp.json()) as Partial<WorkspaceBridgeStatus>;
-    return {
-      enabled: Boolean(data.enabled),
-      hasUrl: Boolean(data.hasUrl),
-      hasSecret: Boolean(data.hasSecret),
-    };
-  } catch {
-    return { enabled: false, hasUrl: false, hasSecret: false };
   }
+
+  return {
+    enabled: false,
+    hasUrl: false,
+    hasSecret: false,
+    reason: 'no_backend',
+  };
 }
 
 export async function callWorkspaceBridge<T>(
   payload: Record<string, unknown>
 ): Promise<T> {
-  const resp = await fetch('/api/workspace-bridge', {
+  const url = resolveBridgeApiPath('api/workspace-bridge');
+  const resp = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
     body: JSON.stringify(payload),
   });
 
