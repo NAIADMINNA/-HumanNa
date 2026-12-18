@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDownUp,
   Calendar,
   CalendarDays,
   CheckCircle2,
@@ -8,6 +9,8 @@ import {
   FileDown,
   Filter,
   FolderUp,
+  LayoutGrid,
+  Rows3,
 } from 'lucide-react';
 import type {
   AttendanceRules,
@@ -34,6 +37,16 @@ export interface SeparatedDailyTab {
   thaiDateLabel: string;
   snapshot?: DailyAuditSnapshot;
   inCurrentPdf: boolean;
+}
+
+const DAYS_PER_PAGE = 10;
+const THAI_SHORT_WEEKDAYS = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'] as const;
+
+function getThaiShortWeekday(dateKey: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!m) return '';
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return THAI_SHORT_WEEKDAYS[d.getUTCDay()] ?? '';
 }
 
 interface AuditDateNavigatorProps {
@@ -93,6 +106,10 @@ export function AuditDateNavigator({
   const [selectedWeek, setSelectedWeek] = useState<WeekFilterValue>('all');
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [calendarMonth, setCalendarMonth] = useState<string>(activeMonthKey);
+  const [dayPage, setDayPage] = useState<number>(0);
+  const [showAllDaysGrid, setShowAllDaysGrid] = useState<boolean>(false);
+  const [sortNewestFirst, setSortNewestFirst] = useState<boolean>(true);
+  const activeDayCardRef = useRef<HTMLButtonElement>(null);
 
   // Keep calendar month synced when active date changes
   useEffect(() => {
@@ -139,6 +156,65 @@ export function AuditDateNavigator({
       (t) => getWeekOfMonthFromDateKey(t.dateKey) === selectedWeek
     );
   }, [monthFilteredTabs, selectedWeek]);
+
+  // Display order for the multi-day grid (newest first by default for fast daily access)
+  const orderedVisibleTabs = useMemo(() => {
+    if (!sortNewestFirst) return visibleTabs;
+    return [...visibleTabs].reverse();
+  }, [sortNewestFirst, visibleTabs]);
+
+  const totalDayPages = Math.max(
+    1,
+    Math.ceil(orderedVisibleTabs.length / DAYS_PER_PAGE)
+  );
+  const safeDayPage = Math.min(dayPage, totalDayPages - 1);
+
+  // Automatically jump to the page containing the active day whenever filters/date/sort change
+  useEffect(() => {
+    if (!activeDateKey) {
+      setDayPage(0);
+      return;
+    }
+    const idx = orderedVisibleTabs.findIndex(
+      (t) => t.dateKey === activeDateKey
+    );
+    if (idx >= 0) {
+      setDayPage(Math.floor(idx / DAYS_PER_PAGE));
+    } else {
+      setDayPage(0);
+    }
+  }, [activeDateKey, orderedVisibleTabs]);
+
+  // Smoothly scroll active day into view when expanded grid mode is open
+  useEffect(() => {
+    if (showAllDaysGrid && activeDayCardRef.current) {
+      activeDayCardRef.current.scrollIntoView({
+        block: 'nearest',
+        behavior: 'smooth',
+      });
+    }
+  }, [activeDateKey, showAllDaysGrid]);
+
+  const displayedGridTabs = useMemo(() => {
+    if (showAllDaysGrid || orderedVisibleTabs.length <= DAYS_PER_PAGE) {
+      return orderedVisibleTabs;
+    }
+    const start = safeDayPage * DAYS_PER_PAGE;
+    return orderedVisibleTabs.slice(start, start + DAYS_PER_PAGE);
+  }, [orderedVisibleTabs, safeDayPage, showAllDaysGrid]);
+
+  const pageRangeStart =
+    orderedVisibleTabs.length === 0
+      ? 0
+      : showAllDaysGrid
+      ? 1
+      : safeDayPage * DAYS_PER_PAGE + 1;
+  const pageRangeEnd = showAllDaysGrid
+    ? orderedVisibleTabs.length
+    : Math.min(
+        orderedVisibleTabs.length,
+        (safeDayPage + 1) * DAYS_PER_PAGE
+      );
 
   // Build metadata map for MiniMonthCalendar
   const dayMetaByDateKey = useMemo(() => {
@@ -509,7 +585,7 @@ export function AuditDateNavigator({
         />
       )}
 
-      {/* Row 5: Filtered Day Cards Strip */}
+      {/* Row 5: Filtered Multi-Day Responsive Grid (No awkward horizontal scrolling) */}
       {visibleTabs.length === 0 ? (
         <div className="rounded-2xl border-2 border-dashed border-[#99C8FA] bg-[#F4F9FF] px-4 py-3 text-xs text-[#4C7098] flex items-center justify-between gap-2">
           <span>ไม่พบวันที่มีข้อมูลในสัปดาห์ที่เลือก</span>
@@ -522,74 +598,181 @@ export function AuditDateNavigator({
           </button>
         </div>
       ) : (
-        <div className="flex items-center gap-2.5 overflow-x-auto pb-1 pt-0.5">
-          {visibleTabs.map((tab) => {
-            const isActive = activeDateKey === tab.dateKey;
-            const lateNum = isActive
-              ? activeSummary.late
-              : tab.snapshot?.late ?? 0;
-            const missingMorningNum = isActive
-              ? activeSummary.incompleteScan
-              : tab.snapshot?.incompleteScan ?? 0;
-            const blankTimeNum = isActive
-              ? activeSummary.noScan
-              : tab.snapshot?.noScan ?? 0;
+        <div className="space-y-2.5">
+          {/* Compact Multi-Day Controls Bar (shown when there is more than 1 day) */}
+          {orderedVisibleTabs.length > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#315D8D]">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-mono tabular-nums text-[#234B7A] font-semibold">
+                  แสดงวันที่ {pageRangeStart}–{pageRangeEnd} จาก{' '}
+                  {orderedVisibleTabs.length} วัน
+                </span>
+                <span aria-hidden="true" className="text-sky-300">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSortNewestFirst((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1D6FEB] hover:text-[#1249A6] hover:underline whitespace-nowrap"
+                >
+                  <ArrowDownUp className="w-3 h-3" />
+                  <span>
+                    {sortNewestFirst ? 'เรียง: ล่าสุดก่อน' : 'เรียง: เก่าไปใหม่'}
+                  </span>
+                </button>
+              </div>
 
-            return (
-              <button
-                key={tab.dateKey}
-                type="button"
-                title="ไม่มีสแกนเช้า = พบเฉพาะเวลาบ่าย/เย็น · ช่องเวลาว่าง = มีชื่อใน PDF แต่ไม่มีเวลาสแกน (ลา/ไปราชการ/ลืมสแกน)"
-                onClick={() => onSelectTab(tab)}
-                className={`text-left px-4 py-2.5 whitespace-nowrap shrink-0 ${
-                  isActive
-                    ? 'clay-subcard-active text-[#123866]'
-                    : 'clay-subcard text-[#385E8A]'
-                }`}
-              >
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-xs font-semibold tabular-nums">
-                    {tab.thaiDateLabel}
-                  </span>
-                  {isActive && (
-                    <span className="text-[10px] font-semibold text-emerald-800 bg-[#C7F9DC] border border-emerald-400 px-2 py-0.5 rounded-lg">
-                      กำลังแสดงผล
-                    </span>
+              {orderedVisibleTabs.length > DAYS_PER_PAGE && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  {!showAllDaysGrid && (
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={safeDayPage <= 0}
+                        onClick={() => setDayPage((p) => Math.max(0, p - 1))}
+                        aria-label="ชุดวันก่อนหน้า"
+                        className="clay-btn-secondary inline-flex items-center gap-0.5 px-2 py-1 text-[11px] font-semibold disabled:opacity-40 whitespace-nowrap"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                        <span>ก่อนหน้า</span>
+                      </button>
+                      <span className="px-2 text-[11px] font-mono tabular-nums font-semibold text-[#123866] whitespace-nowrap">
+                        หน้า {safeDayPage + 1} / {totalDayPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safeDayPage >= totalDayPages - 1}
+                        onClick={() =>
+                          setDayPage((p) =>
+                            Math.min(totalDayPages - 1, p + 1)
+                          )
+                        }
+                        aria-label="ชุดวันถัดไป"
+                        className="clay-btn-secondary inline-flex items-center gap-0.5 px-2 py-1 text-[11px] font-semibold disabled:opacity-40 whitespace-nowrap"
+                      >
+                        <span>ถัดไป</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   )}
+
+                  <button
+                    type="button"
+                    onClick={() => setShowAllDaysGrid((v) => !v)}
+                    className="clay-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap"
+                  >
+                    {showAllDaysGrid ? (
+                      <>
+                        <Rows3 className="w-3.5 h-3.5 text-[#1D6FEB]" />
+                        <span>ย่อเป็นหน้าละ {DAYS_PER_PAGE} วัน</span>
+                      </>
+                    ) : (
+                      <>
+                        <LayoutGrid className="w-3.5 h-3.5 text-[#1D6FEB]" />
+                        <span>ดูทั้งหมด ({orderedVisibleTabs.length} วัน)</span>
+                      </>
+                    )}
+                  </button>
                 </div>
-                <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#5A80AA]">
-                  <span
-                    className={
-                      lateNum > 0 ? 'text-amber-700 font-semibold' : ''
-                    }
-                  >
-                    สาย {lateNum}
-                  </span>
-                  <span className="mx-1.5 text-sky-300">·</span>
-                  <span
-                    className={
-                      missingMorningNum > 0
-                        ? 'text-orange-600 font-semibold'
-                        : ''
-                    }
-                  >
-                    {rules.auditMode === 'morning'
-                      ? 'ไม่มีสแกนเช้า'
-                      : 'สแกนไม่ครบ'}{' '}
-                    {missingMorningNum}
-                  </span>
-                  <span className="mx-1.5 text-sky-300">·</span>
-                  <span
-                    className={
-                      blankTimeNum > 0 ? 'text-rose-600 font-semibold' : ''
-                    }
-                  >
-                    ช่องเวลาว่าง {blankTimeNum}
-                  </span>
-                </div>
-              </button>
-            );
-          })}
+              )}
+            </div>
+          )}
+
+          {/* Responsive 5-Column Work-Week Grid (vertical wheel scroll when expanded) */}
+          <div
+            className={`grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 pt-0.5 pb-1 ${
+              showAllDaysGrid && orderedVisibleTabs.length > DAYS_PER_PAGE
+                ? 'max-h-[296px] overflow-y-auto pr-1'
+                : ''
+            }`}
+          >
+            {displayedGridTabs.map((tab) => {
+              const isActive = activeDateKey === tab.dateKey;
+              const weekdayLabel = getThaiShortWeekday(tab.dateKey);
+              const lateNum = isActive
+                ? activeSummary.late
+                : tab.snapshot?.late ?? 0;
+              const missingMorningNum = isActive
+                ? activeSummary.incompleteScan
+                : tab.snapshot?.incompleteScan ?? 0;
+              const blankTimeNum = isActive
+                ? activeSummary.noScan
+                : tab.snapshot?.noScan ?? 0;
+
+              return (
+                <button
+                  key={tab.dateKey}
+                  ref={isActive ? activeDayCardRef : undefined}
+                  type="button"
+                  aria-pressed={isActive}
+                  title="ไม่มีสแกนเช้า = พบเฉพาะเวลาบ่าย/เย็น · ช่องเวลาว่าง = มีชื่อใน PDF แต่ไม่มีเวลาสแกน (ลา/ไปราชการ/ลืมสแกน)"
+                  onClick={() => onSelectTab(tab)}
+                  className={`w-full text-left px-3.5 py-2.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D6FEB] ${
+                    isActive
+                      ? 'clay-subcard-active text-[#123866]'
+                      : 'clay-subcard text-[#385E8A]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-semibold tabular-nums truncate">
+                      {weekdayLabel ? `${weekdayLabel} ` : ''}
+                      {tab.thaiDateLabel}
+                    </span>
+                    {isActive && (
+                      <span className="text-[11px] font-semibold text-emerald-700 whitespace-nowrap shrink-0">
+                        กำลังดู
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mt-2 pt-1.5 border-t border-sky-200/80 grid grid-cols-3 gap-1">
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-[#5A80AA] whitespace-nowrap truncate">
+                        สาย
+                      </div>
+                      <div
+                        className={`font-mono text-xs font-bold tabular-nums ${
+                          lateNum > 0 ? 'text-amber-700' : 'text-[#4C7098]'
+                        }`}
+                      >
+                        {lateNum}
+                      </div>
+                    </div>
+
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-[#5A80AA] whitespace-nowrap truncate">
+                        {rules.auditMode === 'morning'
+                          ? 'ไม่สแกนเช้า'
+                          : 'สแกนไม่ครบ'}
+                      </div>
+                      <div
+                        className={`font-mono text-xs font-bold tabular-nums ${
+                          missingMorningNum > 0
+                            ? 'text-orange-600'
+                            : 'text-[#4C7098]'
+                        }`}
+                      >
+                        {missingMorningNum}
+                      </div>
+                    </div>
+
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-[#5A80AA] whitespace-nowrap truncate">
+                        เวลาว่าง
+                      </div>
+                      <div
+                        className={`font-mono text-xs font-bold tabular-nums ${
+                          blankTimeNum > 0 ? 'text-rose-600' : 'text-[#4C7098]'
+                        }`}
+                      >
+                        {blankTimeNum}
+                      </div>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
